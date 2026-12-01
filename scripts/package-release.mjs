@@ -19,8 +19,8 @@ const projectRoot = path.resolve(import.meta.dirname, '..');
 const outputZip = path.resolve(projectRoot, '..', 'analysis-webapp-release.zip');
 const legacyZip = path.resolve(projectRoot, '..', 'analysis-webapp.zip');
 
-const EXCLUDE_DIRS = new Set(['node_modules', '.next', '.git', 'playwright-report', 'test-results', 'coverage', '.vercel']);
-const FORBIDDEN_FILE = /^(?:\.env(?:\.(?!example$).*)?|.*\.(?:pem|key|p12|pfx|tsbuildinfo))$/i;
+const EXCLUDE_DIRS = new Set(['node_modules', '.next', '.git', 'playwright-report', 'test-results', 'coverage', '.vercel', '.local-archive']);
+const FORBIDDEN_FILE = /^(?:\.env(?:\.(?!example$).*)?|.*\.(?:pem|key|p12|pfx|tsbuildinfo|backup)|ops-audit-source\.txt|rls-policy-audit\.txt)$/i;
 const REQUIRED = [
   '.github/workflows/ci.yml', '.env.example', 'package.json', 'package-lock.json',
   'prisma/schema.prisma', 'PRODUCTION_DEPLOYMENT_CHECKLIST.md', 'RELEASE_SECURITY_CHECKLIST.md',

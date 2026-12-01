@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 import { NextResponse } from "next/server";
@@ -45,9 +46,7 @@ export const POST = auth(async function POST(req, context) {
       );
     }
 
-    const params = await (
-      context as RouteContext
-    ).params;
+    const params = await (context as RouteContext).params;
 
     const keyIdResult = z.string().trim().min(1).safeParse(params.id);
 
@@ -100,17 +99,7 @@ export const POST = auth(async function POST(req, context) {
           },
         });
 
-        await createAuditLog(tx, {
-          actorId: session.user.id,
-          action: "api_key:revoke",
-          targetType: "api_key",
-          targetId: keyId,
-          details: {
-            organizationId: org.id,
-            revokedAt: revokedAt.toISOString(),
-          },
-        });
-
+        // Verify the update before writing an audit record.
         if (update.count !== 1) {
           const latest = await tx.apiKey.findFirst({
             where: {
@@ -138,6 +127,17 @@ export const POST = auth(async function POST(req, context) {
           return { type: "conflict" as const };
         }
 
+        await createAuditLog(tx, {
+          actorId: session.user.id,
+          action: "api_key:revoke",
+          targetType: "api_key",
+          targetId: keyId,
+          details: {
+            organizationId: org.id,
+            revokedAt: revokedAt.toISOString(),
+          },
+        });
+
         return {
           type: "success" as const,
           id: keyId,
@@ -156,7 +156,8 @@ export const POST = auth(async function POST(req, context) {
     if (result.type === "conflict") {
       return NextResponse.json(
         {
-          message: "API key was modified by another request. Please retry.",
+          message:
+            "API key was modified by another request. Please retry.",
         },
         { status: 409 },
       );

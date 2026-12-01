@@ -157,7 +157,7 @@ export default function SettingsPage() {
 
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        throw new Error(data?.error || 'Failed to send invitation');
+        throw new Error(data?.message || data?.error || 'Failed to send invitation');
       }
 
       setInviteModalOpen(false);
@@ -179,7 +179,7 @@ export default function SettingsPage() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        throw new Error(data?.error || 'Failed to revoke invitation');
+        throw new Error(data?.message || data?.error || 'Failed to revoke invitation');
       }
       await refreshOrgData();
     } catch (err: unknown) {
@@ -196,8 +196,7 @@ export default function SettingsPage() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        throw new Error(data?.error ||
-          'Failed to update member role');
+        throw new Error(data?.message || data?.error || 'Failed to update member role');
       }
       await refreshOrgData();
     } catch (err: unknown) {

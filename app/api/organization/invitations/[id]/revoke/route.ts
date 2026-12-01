@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 import { NextResponse } from "next/server";
@@ -7,6 +8,7 @@ import { withTenantContext } from "@/lib/db-context";
 import { requireOrgPermission } from "@/lib/permissions";
 import { createAuditLog } from "@/lib/audit";
 
+// POST /api/organization/invitations/[id]/revoke
 export const POST = auth(async function POST(req, context) {
   try {
     const session = req.auth;
@@ -14,7 +16,7 @@ export const POST = auth(async function POST(req, context) {
     if (!session?.user?.id) {
       return NextResponse.json(
         { message: "Unauthorized" },
-        { status: 401 }
+        { status: 401 },
       );
     }
 
@@ -23,20 +25,20 @@ export const POST = auth(async function POST(req, context) {
     if (!org) {
       return NextResponse.json(
         { message: "No active organization" },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     const permission = await requireOrgPermission(
       session.user.id,
       org.id,
-      "member:invite"
+      "member:invite",
     );
 
     if (!permission.allowed) {
       return NextResponse.json(
         { message: permission.error },
-        { status: 403 }
+        { status: 403 },
       );
     }
 
@@ -44,12 +46,16 @@ export const POST = auth(async function POST(req, context) {
       context as { params: Promise<{ id: string }> }
     ).params;
 
-    const invitationIdResult = z.string().trim().min(1).safeParse(params.id);
+    const invitationIdResult = z
+      .string()
+      .trim()
+      .min(1)
+      .safeParse(params.id);
 
     if (!invitationIdResult.success) {
       return NextResponse.json(
         { message: "Invitation ID is required" },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -89,8 +95,7 @@ export const POST = auth(async function POST(req, context) {
           };
         }
 
-        // Atomic status transition: only one request can
-        // change a pending invitation to revoked.
+        // Atomic status transition.
         const update = await tx.invitation.updateMany({
           where: {
             id: invitationId,
@@ -102,16 +107,7 @@ export const POST = auth(async function POST(req, context) {
           },
         });
 
-        await createAuditLog(tx, {
-          actorId: session.user.id,
-          action: "invitation:revoke",
-          targetType: "invitation",
-          targetId: invitation.id,
-          details: {
-            organizationId: org.id,
-          },
-        });
-
+        // Verify the update before writing an audit record.
         if (update.count !== 1) {
           const latest = await tx.invitation.findFirst({
             where: {
@@ -141,17 +137,29 @@ export const POST = auth(async function POST(req, context) {
           };
         }
 
+        // Audit only after a successful status transition.
+        // If audit insertion fails, the transaction rolls back.
+        await createAuditLog(tx, {
+          actorId: session.user.id,
+          action: "invitation:revoke",
+          targetType: "invitation",
+          targetId: invitation.id,
+          details: {
+            organizationId: org.id,
+          },
+        });
+
         return {
           type: "success" as const,
           id: invitation.id,
         };
-      }
+      },
     );
 
     if (result.type === "not_found") {
       return NextResponse.json(
         { message: "Invitation not found" },
-        { status: 404 }
+        { status: 404 },
       );
     }
 
@@ -160,7 +168,7 @@ export const POST = auth(async function POST(req, context) {
         {
           message: `Cannot revoke an invitation with status '${result.status}'`,
         },
-        { status: 409 }
+        { status: 409 },
       );
     }
 
@@ -169,7 +177,7 @@ export const POST = auth(async function POST(req, context) {
         {
           message: `Invitation status changed to '${result.status}'. Please refresh.`,
         },
-        { status: 409 }
+        { status: 409 },
       );
     }
 
@@ -188,7 +196,7 @@ export const POST = auth(async function POST(req, context) {
 
     return NextResponse.json(
       { message: "Failed to revoke invitation" },
-      { status: 500 }
+      { status: 500 },
     );
   }
 });

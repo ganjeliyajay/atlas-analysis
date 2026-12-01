@@ -121,8 +121,6 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
         return;
       }
 
-      // Refresh Server Components with the newly verified HTTP-only cookie.
-      // This updates tenant-scoped data without a full document reload.
       router.refresh();
     } catch (err) {
       setActiveOrgId(previousOrgId);

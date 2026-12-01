@@ -346,6 +346,7 @@ export function DashboardHeader({
               </div>
             )}
           </div>
+
           {/* Search Trigger */}
           <button
             onClick={() => setSearchOpen(true)}
@@ -388,9 +389,7 @@ export function DashboardHeader({
 
           {/* Profile Dropdown */}
           <div className="relative">
-
             <button
-
               onClick={() => {
                 setProfileMenuOpen(!profileMenuOpen);
                 setProjectMenuOpen(false);
@@ -398,9 +397,7 @@ export function DashboardHeader({
                 setNotificationsOpen(false);
               }}
               aria-label="Open profile menu"
-              className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-tr from-indigo-600 to-indigo-400 text-xs font-bold text-white shadow-sm ring-2 ring-slate-800 hover:ring-indigo-500 transition-all"
-            >
-
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-tr from-indigo-600 to-indigo-400 text-xs font-bold text-white shadow-sm ring-2 ring-slate-800 hover:ring-indigo-500 transition-all" >
               {initials || 'U'}
             </button>
 

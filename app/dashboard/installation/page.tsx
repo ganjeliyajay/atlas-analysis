@@ -38,8 +38,7 @@ export default function InstallationPage() {
       .catch(() => {});
   }, []);
 
-  // The API intentionally returns only key prefixes after creation. The raw
-  // secret must be pasted from the one-time creation response by the user.
+
   const activeApiKey = apiKey.trim() || 'YOUR_ATLAS_API_KEY';
 
   const snippets = {
@@ -298,10 +297,12 @@ await atlas.track({
           </CardTitle>
 
           <div className="space-y-2">
+
             {selectedPlatform === 'nextjs' && (
               <div className="rounded bg-slate-950 p-3 border border-slate-800 text-xs font-mono text-indigo-400 flex items-center justify-between">
                 <span>npm install @atlas/analytics-next</span>
-                <Terminal className="h-4 w-4 text-slate-500" />
+                <Terminal
+                 className="h-4 w-4 text-slate-500" />
               </div>
             )}
             {selectedPlatform === 'react' && (

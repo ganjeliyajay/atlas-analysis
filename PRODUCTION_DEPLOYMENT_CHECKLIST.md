@@ -1,13 +1,11 @@
 # ATLAS Analytics — Production Deployment & Release Runbook
 
-**Document Version**: 2.3.0 (Cloud Provider Feasibility & WAL Reality Hardened)  
-**Date**: November 19, 2026  
+**Document Version**: 2.4.0 (Render Managed PostgreSQL + Vercel Compatibility)
+**Date**: December 1, 2026
 **Provider Compatibility Status**:
-- **Self-Hosted / Bare Metal / EC2 / Compute Engine (PostgreSQL 16/17 with `postgres` superuser)**: **SUPPORTED** (Admin: `postgres` native superuser with full `BYPASSRLS` delegation capability)
-- **AWS RDS / Aurora PostgreSQL 16/17**: **INCOMPATIBLE with Custom Role `BYPASSRLS`** (`rds_superuser` does NOT possess `rolsuper` or `rolbypassrls`, and AWS restricts `BYPASSRLS` assignment strictly to internal `rdsadmin`. Standard customer admin cannot provision `atlas_function_owner BYPASSRLS`. Requires live staging validation to verify if any workaround exists; otherwise incompatible with current architecture)
-- **GCP Cloud SQL PostgreSQL 16/17**: **INCOMPATIBLE with Custom Role `BYPASSRLS`** (`cloudsqlsuperuser` lacks `rolsuper` and `rolbypassrls`; cannot delegate `BYPASSRLS` to custom roles)
-- **Neon Serverless PostgreSQL**: **INCOMPATIBLE / UNSUPPORTED** (`neondb_owner` lacks `BYPASSRLS` delegation rights)
-- **Supabase Managed PostgreSQL**: **INCOMPATIBLE / UNSUPPORTED** (Restricts `BYPASSRLS` exclusively to internal platform roles)  
+- **Self-Hosted / Bare Metal / EC2 / Compute Engine (PostgreSQL 16/17 with `postgres` superuser)**: **SUPPORTED**
+- **Render Managed PostgreSQL (PostgreSQL 16–18)**: **CONDITIONALLY SUPPORTED (Requires `CREATEROLE` on Render default user)** — `atlas_function_owner` uses `NOLOGIN, NOINHERIT, NOBYPASSRLS` with scoped non-recursive RLS policies (`20261201090000`) and zero `BYPASSRLS`/`SUPERUSER`. Run `npm run db:render:preflight` first; create all 4 ATLAS roles in SQL via `db-tier1-provision-roles.mjs` (NOT via Render Dashboard credential UI) and use `db-render-bootstrap-migrations.mjs` on initial empty databases so historical `OWNER TO postgres` / `NOBYPASSRLS` statements do not fail without superuser.
+- **AWS RDS / Aurora / GCP Cloud SQL / Supabase / Neon PostgreSQL 16/17**: **SUPPORTED** via the same `NOBYPASSRLS` scoped function-owner model (with pre-flight `CREATEROLE` check and bootstrap handling for historical `OWNER TO postgres` on empty hosts without `postgres` membership)
 
 ---
 
@@ -19,26 +17,29 @@ The application container must receive **only** least-privileged application cre
 | Variable | Description | Required | Example / Security Constraints |
 |:---|:---|:---:|:---|
 | `NODE_ENV` | Runtime environment | **YES** | `production` |
-| `DATABASE_URL_APP` | Application connection pool (`atlas_app` role) | **YES** | `postgresql://atlas_app:<app-pw>@<db-host>:5432/atlas_analytics` |
-| `DATABASE_URL_OPS` | Operations connection pool (`atlas_ops` role) | **YES** | `postgresql://atlas_ops:<ops-pw>@<db-host>:5432/atlas_analytics` |
-| `DATABASE_URL` | Fallback connection string (`atlas_app` role) | **YES** | Same as `DATABASE_URL_APP` |
-| `AUTH_SECRET` | NextAuth encryption secret | **YES** | 32+ bytes high-entropy random string (`openssl rand -base64 32`) |
-| `NEXTAUTH_SECRET` | Auth secret compatibility alias | **YES** | Same as `AUTH_SECRET` |
-| `NEXTAUTH_URL` | Canonical origin for authentication callbacks | **YES** | `https://analytics.yourdomain.com` |
-| `BASE_URL` | Application base URL | **YES** | `https://analytics.yourdomain.com` |
-| `CRON_SECRET` | Secret token for rollup cron endpoint | **YES** | 32+ bytes high-entropy random string (`openssl rand -base64 32`) |
+| `DATABASE_URL_APP` | Application connection pool (`atlas_app` role) | **YES** | `postgresql://atlas_app:<app-pw>@<db-host>:5432/atlas_analytics?sslmode=require` |
+| `DATABASE_URL_OPS` | Operations connection pool (`atlas_ops` role) | **YES** | `postgresql://atlas_ops:<ops-pw>@<db-host>:5432/atlas_analytics?sslmode=require` |
+| `AUTH_SECRET` | Canonical NextAuth v5 JWT encryption secret (`NEXTAUTH_SECRET` is a fallback alias) | **YES** | 32+ bytes high-entropy random string (`openssl rand -hex 32`) |
+| `AUTH_URL` | Canonical origin for auth callbacks and email links (`NEXTAUTH_URL` is a fallback alias; omit both on Vercel Preview) | **YES** | `https://analytics.yourdomain.com` (must not be localhost in production; if `NEXTAUTH_URL` is also set, origins must match) |
+| `RATE_LIMIT_SECRET` | HMAC-SHA-256 key for distributed auth rate limits | **YES** | 32+ bytes high-entropy random string (`openssl rand -hex 32`) |
+| `CRON_SECRET` | Secret token for rollup cron & health metrics endpoints | **YES** | 32+ bytes high-entropy random string (`openssl rand -hex 32`) |
+| `RESEND_API_KEY` | Resend API key for transactional verification/reset/invite emails | **YES** | `re_...` |
+| `EMAIL_FROM` | Verified sender address for transactional emails | **YES** | `ATLAS Analytics <noreply@yourdomain.com>` |
 | `SENTRY_DSN` | Sentry performance & exception tracking | OPTIONAL | `https://<key>@o<org>.ingest.sentry.io/<project>` |
 | `LOG_LEVEL` | Production log verbosity | OPTIONAL | `info` or `warn` |
 
-### 1.2 CI/CD Deployment Hook Secrets (Isolated Runner Only)
-These credentials exist exclusively within the CI/CD pipeline deployment job:
+### 1.2 CI/CD & DBA Provisioning Variables (Isolated Runner Only)
+These credentials exist exclusively within the CI/CD pipeline or DBA workstation (never in Vercel):
 
 | Secret | Description | Used In |
 |:---|:---|:---|
-| `DATABASE_URL_MIGRATION` | Administrative connection for migrations | Tier 1, Tier 2, Tier 3 migration hooks only |
-| `ATLAS_MIGRATOR_PASSWORD` | Password for `atlas_migrator` DDL role | Tier 1 role provisioning |
-| `ATLAS_APP_PASSWORD` | Password for `atlas_app` runtime role | Tier 1 role provisioning |
-| `ATLAS_OPS_PASSWORD` | Password for `atlas_ops` runtime role | Tier 1 role provisioning |
+| `DATABASE_URL_MIGRATION` | Render default database owner URL (direct `:5432`, `?sslmode=verify-full`) | Preflight, Tier 1, Render Bootstrap / `db:deploy`, Tier 3 |
+| `ATLAS_MIGRATOR_PASSWORD` | High-entropy password for `atlas_migrator` DDL role | Tier 1 role provisioning |
+| `ATLAS_APP_PASSWORD` | High-entropy password for `atlas_app` runtime role | Tier 1 role provisioning |
+| `ATLAS_OPS_PASSWORD` | High-entropy password for `atlas_ops` runtime role | Tier 1 role provisioning |
+| `ATLAS_ALLOW_REMOTE_DB` | Must be `"true"` when intentionally targeting Render | Remote safety gate |
+| `ATLAS_EXPECTED_HOST` | Exact Render external hostname (`dpg-...render.com`) | Remote safety gate |
+| `ATLAS_EXPECTED_DATABASE` | Exact Render database name (`atlas_analytics`) | Remote safety gate |
 
 ---
 
@@ -69,45 +70,37 @@ Execute database changes in this exact sequence:
 npm run db:tier1                  npm run db:deploy                   npm run db:tier3
 ```
 
-### Step 3.1: Tier 1 Database Role Provisioning (One-Time / Idempotent)
-Provisions non-superuser roles (`atlas_migrator`, `atlas_app`, `atlas_ops`, `atlas_function_owner`):
+### Step 3.0: Render Pre-Flight Privilege Verification
+Confirm that Render's default database user retains `CREATEROLE` (create all 4 ATLAS roles in SQL via Tier 1 — **do NOT** create `atlas_*` credentials via Render's Dashboard UI, which prevents `NOINHERIT`/`ALTER ROLE`/`GRANT` under PostgreSQL 16+):
 ```bash
-# Via Node.js runner:
-DATABASE_URL_MIGRATION="postgresql://postgres:<dba-pw>@<host>:5432/atlas_analytics" \
-npm run db:tier1
-
-# Or via psql:
-psql -h <host> -U postgres -d atlas_analytics -f scripts/db-tier1-provision-roles.sql
+npm run db:render:preflight
 ```
 
-### Step 3.2: Tier 2 Prisma Schema Deployment
-Deploys all 26 migrations sequentially.
+### Step 3.1: Tier 1 Database Role Provisioning (One-Time / Idempotent)
+Provisions least-privilege non-superuser roles (`atlas_migrator`, `atlas_app`, `atlas_ops`, `atlas_function_owner`) without requiring `SUPERUSER`, `CREATEDB`, or `BYPASSRLS`:
+```bash
+ATLAS_TIER1_CONFIRM="I_CONFIRM_MANAGED_POSTGRES_PROVISIONING" \
+npm run db:tier1
+```
+
+### Step 3.2: Tier 2 Render Bootstrap & Prisma Schema Deployment
 > [!IMPORTANT]
-> **Administrative Credential Requirement**: Tier 2 **must** connect using an administrative connection (`DATABASE_URL_MIGRATION` connecting as Cloud Admin / DBA, e.g. `postgres`, `rds_superuser`, `cloudsqlsuperuser`).
-> Direct execution as `atlas_migrator` will fail with PostgreSQL error `42501: must be member of role "postgres"` because historical migrations contain privileged `ALTER FUNCTION ... OWNER TO postgres;` and `GRANT ... TO atlas_app;` statements.
-> Because Tier 2 runs as an administrative role, tables and objects are initially owned by that admin user. Step 3.3 (Tier 3) is therefore **mandatory** to normalize ownership.
+> **Historical Non-Superuser Compatibility**: Historical migrations `20261105190000_secure_ownership_transfer` (`OWNER TO postgres`) and `20261117120000_ops_nobypassrls_policies` (`ALTER ROLE atlas_ops NOBYPASSRLS`) fail when executed from scratch by a non-superuser role on Render PostgreSQL.
+> Use `db:render:bootstrap` on initial empty Render provisioning to apply equivalent non-privileged SQL and record those migrations via `prisma migrate resolve --applied`, then deploy all subsequent additive migrations cleanly with Prisma. For incremental deploys after bootstrap, run `npm run db:deploy`.
 
 ```bash
-DATABASE_URL_MIGRATION="postgresql://postgres:<dba-pw>@<host>:5432/atlas_analytics" \
+# Initial empty Render DB setup:
+ATLAS_RENDER_BOOTSTRAP_CONFIRM="I_CONFIRM_RENDER_MIGRATION_BOOTSTRAP" \
+npm run db:render:bootstrap
+
+# Subsequent incremental deployments:
 npm run db:deploy
 ```
 
 ### Step 3.3: Tier 3 Post-Migration Ownership & Privilege Normalization
-Normalizes object ownership and establishes strict least privilege:
-- Reassigns 100% of application tables and sequences to `atlas_migrator`.
-- Reassigns all 9 `SECURITY DEFINER` routines to `atlas_function_owner` (`NOLOGIN, BYPASSRLS`).
-- Assigns `consume_ingestion_tokens` (`SECURITY INVOKER`) to `atlas_migrator`.
-- Enforces append-only access on `audit_logs` (`INSERT` only for `atlas_app`).
-- Restricts `atlas_ops` to read-only `SELECT` and bounded organization status mutations.
-- Configures future `DEFAULT PRIVILEGES`.
-
+Normalizes object ownership and verifies all 11 least-privilege assertions inside one atomic transaction:
 ```bash
-# Via Node.js runner:
-DATABASE_URL_MIGRATION="postgresql://postgres:<dba-pw>@<host>:5432/atlas_analytics" \
 npm run db:tier3
-
-# Or via psql:
-psql -h <host> -U postgres -d atlas_analytics -f scripts/db-tier3-normalize-ownership.sql
 ```
 
 ---
@@ -300,15 +293,15 @@ Run these smoke tests immediately following deployment:
 
 ### 7.5 Post-Restore Catalog & Integrity Validation Protocol
 Before routing live production traffic to any restored database, execute these validation assertions:
-1. **Verify 16 Public Tables Owned by atlas_migrator**:
+1. **Verify All Public Application Tables Owned by atlas_migrator**:
    ```sql
-   SELECT count(*) = 16 AS tables_ok
+   SELECT count(*) = 0 AS tables_ok
    FROM pg_tables 
-   WHERE schemaname = 'public' AND tableowner = 'atlas_migrator';
+   WHERE schemaname = 'public' AND tablename NOT LIKE 'pg\_%' AND tableowner <> 'atlas_migrator';
    ```
-2. **Verify 9 SECURITY DEFINER Routines Owned by atlas_function_owner**:
+2. **Verify 10 SECURITY DEFINER Routines Owned by atlas_function_owner**:
    ```sql
-   SELECT count(*) = 9 AS secdef_ok
+   SELECT count(*) = 10 AS secdef_ok
    FROM pg_proc p
    JOIN pg_roles r ON p.proowner = r.oid
    JOIN pg_namespace n ON p.pronamespace = n.oid

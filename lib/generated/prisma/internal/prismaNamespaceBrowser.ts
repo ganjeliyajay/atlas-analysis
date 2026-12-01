@@ -64,7 +64,9 @@ export const ModelName = {
   IngestionRateLimitBucket: 'IngestionRateLimitBucket',
   EventHourlyRollup: 'EventHourlyRollup',
   EventDailyRollup: 'EventDailyRollup',
-  AuditLog: 'AuditLog'
+  AuditLog: 'AuditLog',
+  VerificationToken: 'VerificationToken',
+  AuthRateLimit: 'AuthRateLimit'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -90,6 +92,7 @@ export const UserScalarFieldEnum = {
   password: 'password',
   role: 'role',
   emailVerified: 'emailVerified',
+  sessionVersion: 'sessionVersion',
   image: 'image',
   createdAt: 'createdAt'
 } as const
@@ -282,6 +285,28 @@ export const AuditLogScalarFieldEnum = {
 } as const
 
 export type AuditLogScalarFieldEnum = (typeof AuditLogScalarFieldEnum)[keyof typeof AuditLogScalarFieldEnum]
+
+
+export const VerificationTokenScalarFieldEnum = {
+  id: 'id',
+  identifier: 'identifier',
+  tokenHash: 'tokenHash',
+  type: 'type',
+  expiresAt: 'expiresAt',
+  createdAt: 'createdAt'
+} as const
+
+export type VerificationTokenScalarFieldEnum = (typeof VerificationTokenScalarFieldEnum)[keyof typeof VerificationTokenScalarFieldEnum]
+
+
+export const AuthRateLimitScalarFieldEnum = {
+  key: 'key',
+  count: 'count',
+  resetAt: 'resetAt',
+  updatedAt: 'updatedAt'
+} as const
+
+export type AuthRateLimitScalarFieldEnum = (typeof AuthRateLimitScalarFieldEnum)[keyof typeof AuthRateLimitScalarFieldEnum]
 
 
 export const SortOrder = {

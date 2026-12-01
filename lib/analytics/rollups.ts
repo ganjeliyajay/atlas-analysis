@@ -1,6 +1,13 @@
 
 import { prismaOps } from "@/lib/prisma-ops";
 
+export class RollupInProgressError extends Error {
+  constructor() {
+    super("Rollup job is already in progress.");
+    this.name = "RollupInProgressError";
+  }
+}
+
 export interface RollupResult {
   hourlyBucketsRebuilt: number;
   dailyBucketsRebuilt: number;
@@ -38,18 +45,17 @@ export async function rebuildEventRollups(
 
   const result = await prismaOps.$transaction(
     async (tx) => {
-      // Prevent overlapping rollup jobs.
-      // PostgreSQL transaction-level advisory lock.
-      await tx.$queryRaw<{ lock_acquired: number }[]>`
-        WITH lock_result AS MATERIALIZED (
-          SELECT pg_advisory_xact_lock(
-            0,
-            hashtext('atlas_event_rollups')
-          )
-        )
-        SELECT 1::int AS lock_acquired
-        FROM lock_result
+      // Prevent overlapping rollup jobs without blocking serverless invocations.
+      // PostgreSQL transaction-level non-blocking advisory lock (PgBouncer-safe).
+      const lockRows = await tx.$queryRaw<{ lock_acquired: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(
+          0,
+          hashtext('atlas_event_rollups')
+        ) AS lock_acquired
       `;
+      if (!lockRows[0]?.lock_acquired) {
+        throw new RollupInProgressError();
+      }
 
       // ==========================================
       // HOURLY ROLLUPS

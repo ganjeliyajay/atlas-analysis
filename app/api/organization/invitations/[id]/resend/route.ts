@@ -164,7 +164,7 @@ export const POST = auth(async function POST(req, context) {
     }
 
     try {
-      await emailService.sendInvitationEmail({
+      const emailResult = await emailService.sendInvitationEmail({
         to: result.invitation.email,
         organizationName: org.name,
         inviterName: session.user.name || "A team member",
@@ -172,6 +172,16 @@ export const POST = auth(async function POST(req, context) {
         inviteToken: rawToken,
         expiresAt,
       });
+
+      if (!emailResult.success) {
+        return NextResponse.json(
+          {
+            message:
+              "Invitation token was refreshed, but the email could not be sent. Please retry.",
+          },
+          { status: 502 }
+        );
+      }
     } catch (emailError) {
       console.error("Resend invitation email failed:", emailError);
 

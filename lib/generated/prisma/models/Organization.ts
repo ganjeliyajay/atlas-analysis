@@ -596,14 +596,6 @@ export type OrganizationUncheckedUpdateManyWithoutOwnerNestedInput = {
   deleteMany?: Prisma.OrganizationScalarWhereInput | Prisma.OrganizationScalarWhereInput[]
 }
 
-export type IntFieldUpdateOperationsInput = {
-  set?: number
-  increment?: number
-  decrement?: number
-  multiply?: number
-  divide?: number
-}
-
 export type OrganizationCreateNestedOneWithoutUsageInput = {
   create?: Prisma.XOR<Prisma.OrganizationCreateWithoutUsageInput, Prisma.OrganizationUncheckedCreateWithoutUsageInput>
   connectOrCreate?: Prisma.OrganizationCreateOrConnectWithoutUsageInput

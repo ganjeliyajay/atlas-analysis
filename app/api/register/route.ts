@@ -1,17 +1,51 @@
-
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
+import crypto from "node:crypto";
 import { z } from "zod";
+import { createToken, checkAuthRateLimit } from "@/lib/tokens";
+import { emailService } from "@/lib/email";
 
 const registerSchema = z.object({
-  fullName: z.string().trim().min(2, "Name must be at least 2 characters"),
-  workEmail: z.string().trim().email("Invalid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  fullName: z
+    .string()
+    .trim()
+    .min(2, "Name must be at least 2 characters")
+    .max(100, "Name must be 100 characters or fewer"),
+  workEmail: z
+    .string()
+    .trim()
+    .email("Invalid email address")
+    .max(254, "Email address is too long"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .max(128, "Password must be 128 characters or fewer")
+    .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
+    .regex(/[0-9]/, "Password must contain at least one number"),
 });
+
+function getClientIp(request: Request): string {
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  return forwardedFor?.split(",")[0]?.trim() || "127.0.0.1";
+}
 
 export async function POST(request: Request) {
   try {
+    const clientIp = getClientIp(request);
+    const rateCheck = await checkAuthRateLimit(`reg:${clientIp}`, 10, 60 * 60 * 1000);
+
+    if (!rateCheck.allowed) {
+      return NextResponse.json(
+        {
+          message: `Too many registration attempts. Please try again in ${rateCheck.retryAfterSeconds} seconds.`,
+        },
+        { status: 429 },
+      );
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -34,17 +68,50 @@ export async function POST(request: Request) {
     }
 
     const { fullName, workEmail, password } = validation.data;
-    const email = workEmail.toLowerCase();
+    const email = workEmail.toLowerCase().trim();
+
+    const genericSuccessResponse = {
+      message:
+        "If this email address is eligible, a verification link has been sent. Please check your email to verify your account before logging in.",
+      requiresVerification: true,
+    };
 
     const existingUser = await prisma.user.findUnique({
       where: { email },
+      select: {
+        id: true,
+        name: true,
+        emailVerified: true,
+      },
     });
 
     if (existingUser) {
-      return NextResponse.json(
-        { message: "An account with this email already exists" },
-        { status: 409 },
-      );
+      // Equalize bcrypt work cost to avoid email-existence timing side-channel.
+      await bcrypt.hash(password, 12);
+
+      // If existing user is still unverified, quietly re-issue verification email
+      // without exposing whether an account already existed.
+      if (!existingUser.emailVerified) {
+        try {
+          const emailRate = await checkAuthRateLimit(`reg-email:${email}`, 3, 60 * 60 * 1000);
+          if (emailRate.allowed) {
+            const tokenResult = await createToken(email, "email_verification", 24 * 60);
+            const emailRes = await emailService.sendVerificationEmail({
+              to: email,
+              name: existingUser.name,
+              token: tokenResult.rawToken,
+              expiresAt: tokenResult.expiresAt,
+            });
+            if (!emailRes.success) {
+              console.warn("[REGISTRATION] Verification email delivery failed:", emailRes.error);
+            }
+          }
+        } catch (err) {
+          console.error("[REGISTRATION] Verification token dispatch error:", err);
+        }
+      }
+
+      return NextResponse.json(genericSuccessResponse, { status: 201 });
     }
 
     const hashedPassword = await bcrypt.hash(password, 12);
@@ -60,12 +127,14 @@ export async function POST(request: Request) {
     const uniqueSlug = `${baseSlug || "workspace"}-${crypto.randomUUID().slice(0, 8)}`;
 
     // Create user, organization and owner membership atomically.
-    const result = await prisma.$transaction(async (tx) => {
+    // emailVerified remains null until confirmed via email verification token.
+    await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
           name: fullName,
           email,
           password: hashedPassword,
+          emailVerified: null,
         },
       });
 
@@ -89,26 +158,27 @@ export async function POST(request: Request) {
           role: "owner",
         },
       });
-
-      return { user, organization };
     });
 
-    return NextResponse.json(
-      {
-        message: "Account and workspace created successfully",
-        user: {
-          id: result.user.id,
-          name: result.user.name,
-          email: result.user.email,
-        },
-        organization: {
-          id: result.organization.id,
-          name: result.organization.name,
-          slug: result.organization.slug,
-        },
-      },
-      { status: 201 },
-    );
+    // Generate cryptographically secure verification token (valid for 24 hours).
+    try {
+      const tokenResult = await createToken(email, "email_verification", 24 * 60);
+
+      const emailRes = await emailService.sendVerificationEmail({
+        to: email,
+        name: fullName,
+        token: tokenResult.rawToken,
+        expiresAt: tokenResult.expiresAt,
+      });
+
+      if (!emailRes.success) {
+        console.warn("[REGISTRATION] Verification email delivery failed:", emailRes.error);
+      }
+    } catch (tokenErr) {
+      console.error("[REGISTRATION] Error generating verification token:", tokenErr);
+    }
+
+    return NextResponse.json(genericSuccessResponse, { status: 201 });
   } catch (error) {
     console.error("Registration error:", error);
 

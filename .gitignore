@@ -26,7 +26,7 @@
 
 # Environment files: keep only the safe template
 .env
-.env.*
+.env*
 !.env.example
 
 # Secrets and certificates
@@ -52,3 +52,9 @@ docs/perf/lighthouse/*.report.json
 # Generated performance checkpoints
 docs/perf/*checkpoint.json
 docs/perf/*benchmark-results.json
+
+# Local audit, backup, and archived artifacts
+.local-archive/
+ops-audit-source.txt
+rls-policy-audit.txt
+*.backup

@@ -8,14 +8,15 @@ datasource db {
 }
 
 model User {
-  id            String    @id @default(uuid())
-  name          String
-  email         String    @unique
-  password      String
-  role          String    @default("owner")
-  emailVerified DateTime?
-  image         String?
-  createdAt     DateTime  @default(now())
+  id             String    @id @default(uuid())
+  name           String
+  email          String    @unique
+  password       String
+  role           String    @default("owner")
+  emailVerified  DateTime?
+  sessionVersion Int       @default(1)
+  image          String?
+  createdAt      DateTime  @default(now())
 
   memberships        OrganizationMember[]
   ownedOrganizations Organization[]       @relation("OrganizationOwner")
@@ -266,5 +267,28 @@ model AuditLog {
   @@index([action])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model VerificationToken {
+  id         String   @id @default(uuid())
+  identifier String
+  tokenHash  String   @unique
+  type       String   @default("email_verification")
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([identifier, type])
+  @@index([tokenHash])
+  @@map("verification_tokens")
+}
+
+model AuthRateLimit {
+  key       String   @id
+  count     Int      @default(1)
+  resetAt   DateTime
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@index([resetAt])
+  @@map("auth_rate_limits")
 }
 

@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import { loginWithCredentials, registerAndVerifyUser } from "./helpers/auth-flows";
+import { waitForCapturedEmail } from "./helpers/email-outbox";
 
 test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", () => {
   const runId = Date.now();
@@ -16,6 +18,12 @@ test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", (
     password: "SecurePassWord123!@#",
   };
 
+  const colleagueUser = {
+    name: `Colleague ${runId}`,
+    email: `colleague_${runId}@atlas-enterprise.io`,
+    password: "SecurePassWord123!@#",
+  };
+
   let generatedApiKey = "";
 
   test.beforeEach(async ({ page }) => {
@@ -30,36 +38,35 @@ test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", (
   });
 
   // -------------------------------------------------------------
-  // JOURNEY A: Landing -> Register -> Workspace -> Logout -> Guard
+  // JOURNEY A: Landing -> Register -> Email Verify -> Login -> OPS Guard -> Logout
   // -------------------------------------------------------------
-  test("Journey A: Landing, Registration, Dashboard, Logout, and Route Protection", async ({ page }) => {
-    // 1. Visit landing page
+  test("Journey A: Landing, Registration, Email Verification, Authorization Guard, and Logout", async ({ page }) => {
+    // 1. Visit landing page & navigate to Register
     await page.goto("/");
     await expect(page).toHaveTitle(/Atlas/i);
     await expect(page.locator("body")).toContainText(/Atlas Analytics|PostgreSQL/i);
 
-    // 2. Click Register / Get Started CTA
     const getStartedLink = page.locator('a[href="/register"]').first();
     await getStartedLink.click();
     await expect(page).toHaveURL(/\/register/);
 
-    // 3. Register a new user
-    await page.locator('input[placeholder="Jay Vora"]').fill(ownerUser.name);
-    await page.locator('input[placeholder="jay@company.io"]').fill(ownerUser.email);
-    await page.locator('input[placeholder="At least 8 characters"]').fill(ownerUser.password);
-    await page.locator('input[placeholder="Repeat your password"]').fill(ownerUser.password);
+    // 2. Register, verify unverified login is blocked, then verify email
+    await registerAndVerifyUser(page, {
+      name: ownerUser.name,
+      email: ownerUser.email,
+      password: ownerUser.password,
+      verifyUnverifiedBlock: true,
+    });
 
-    await page.locator('button[type="submit"]').click();
-
-    // 4. Verify landing on dashboard or login, and ensure user is authenticated
-    await expect(page).toHaveURL(/\/(dashboard|login)/, { timeout: 20_000 });
-    if (page.url().includes("/login")) {
-      await page.locator('input[placeholder="name@company.com"]').fill(ownerUser.email);
-      await page.locator('input[placeholder="••••••••••••"]').fill(ownerUser.password);
-      await page.locator('button[type="submit"]').click();
-      await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
-    }
+    // 3. Log in and reach dashboard
+    await loginWithCredentials(page, ownerUser.email, ownerUser.password, /\/dashboard/);
     await expect(page.locator("body")).toBeVisible();
+
+    // 4. Verify non-superadmin user cannot access /ops or /api/ops
+    const opsApiRes = await page.request.get("/api/ops");
+    expect(opsApiRes.status()).toBe(403);
+    await page.goto("/ops");
+    await expect(page).toHaveURL(/\/dashboard/);
 
     // 5. Logout & Verify protected route redirect when unauthenticated
     const logoutBtn = page.locator('button[title="Logout"], button:has-text("Logout"), button:has-text("Sign Out")').first();
@@ -178,20 +185,13 @@ test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", (
   // JOURNEY D: Multi-Tenant Isolation
   // -------------------------------------------------------------
   test("Journey D: Cross-Tenant Isolation Enforcement", async ({ page }) => {
-    // 1. Register a second tenant
-    await page.goto("/register");
-    await page.locator('input[placeholder="Jay Vora"]').fill(secondUser.name);
-    await page.locator('input[placeholder="jay@company.io"]').fill(secondUser.email);
-    await page.locator('input[placeholder="At least 8 characters"]').fill(secondUser.password);
-    await page.locator('input[placeholder="Repeat your password"]').fill(secondUser.password);
-    await page.locator('button[type="submit"]').click();
-    await expect(page).toHaveURL(/\/(dashboard|login)/, { timeout: 20_000 });
-    if (page.url().includes("/login")) {
-      await page.locator('input[placeholder="name@company.com"]').fill(secondUser.email);
-      await page.locator('input[placeholder="••••••••••••"]').fill(secondUser.password);
-      await page.locator('button[type="submit"]').click();
-      await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
-    }
+    // 1. Register and verify a second tenant
+    await registerAndVerifyUser(page, {
+      name: secondUser.name,
+      email: secondUser.email,
+      password: secondUser.password,
+    });
+    await loginWithCredentials(page, secondUser.email, secondUser.password, /\/dashboard/);
 
     // 2. Second tenant goes to projects; should NOT see ownerUser.projectName
     await page.goto("/dashboard/projects");
@@ -203,38 +203,58 @@ test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", (
   });
 
   // -------------------------------------------------------------
-  // JOURNEY E: Settings & Team Invitations
+  // JOURNEY E: Settings, Team Invitations & Invitation Acceptance
   // -------------------------------------------------------------
-  test("Journey E: Organization Settings and Team Invitation Flow", async ({ page }) => {
-    // 1. Login as owner
-    await page.goto("/login");
-    await page.locator('input[placeholder="name@company.com"]').fill(ownerUser.email);
-    await page.locator('input[placeholder="••••••••••••"]').fill(ownerUser.password);
-    await page.locator('button[type="submit"]').click();
-    await expect(page).toHaveURL(/\/dashboard/, { timeout: 15_000 });
+  test("Journey E: Organization Settings, Team Invitation, and Acceptance Flow", async ({ page }) => {
+    // 1. Register and verify the invited colleague account first
+    await registerAndVerifyUser(page, {
+      name: colleagueUser.name,
+      email: colleagueUser.email,
+      password: colleagueUser.password,
+    });
 
-    // 2. Navigate to Settings
+    // 2. Login as owner
+    await page.goto("/login");
+    await loginWithCredentials(page, ownerUser.email, ownerUser.password, /\/dashboard/);
+
+    // 3. Navigate to Settings -> Team tab and send invitation
     await page.goto("/dashboard/settings");
     await expect(page.locator("h1").first()).toContainText(/Settings/i);
 
-    // 3. Switch to Team tab
     const teamTab = page.locator("button", { hasText: /Team/i });
-    if (await teamTab.count() > 0) {
-      await teamTab.click();
-      await expect(page.locator("body")).toContainText(/Organization Members|Members/i);
+    await teamTab.click();
+    await expect(page.locator("body")).toContainText(/Organization Members|Members/i);
 
-      // Open Invite modal
-      const inviteBtn = page.locator("button", { hasText: /Invite Teammate|Invite Member/i }).first();
-      await inviteBtn.click();
+    const inviteBtn = page.locator("button", { hasText: /Invite Teammate|Invite Member/i }).first();
+    await inviteBtn.click();
 
-      // Fill invitation
-      const inviteEmail = `colleague_${runId}@atlas-enterprise.io`;
-      await page.locator('input[placeholder="colleague@yourcompany.com"]').fill(inviteEmail);
-      await page.locator('button[type="submit"]', { hasText: /Send Invitation/i }).click();
+    const inviteStartedAt = Date.now();
+    await page.locator('input[placeholder="colleague@yourcompany.com"]').fill(colleagueUser.email);
+    await page.locator('button[type="submit"]', { hasText: /Send Invitation/i }).click();
 
-      // Verify invitation listed
-      await expect(page.locator("body")).toContainText(inviteEmail, { timeout: 10_000 });
-    }
+    await expect(page.locator("body")).toContainText(colleagueUser.email, { timeout: 10_000 });
+
+    // 4. Retrieve captured invitation URL from local test outbox
+    const inviteEmail = await waitForCapturedEmail({
+      to: colleagueUser.email,
+      type: "invitation",
+      afterTimestampMs: inviteStartedAt,
+    });
+
+    // 5. Log out owner, open invitation link, sign in as invited user, and accept
+    await page.context().clearCookies();
+    await page.goto(inviteEmail.url);
+    await expect(page.locator("body")).toContainText(/Accept Organization Invitation/i);
+
+    await page.getByRole("button", { name: /Accept Invitation/i }).click();
+    await expect(page.locator("body")).toContainText(/Sign In Required/i, { timeout: 10_000 });
+
+    await page.getByRole("link", { name: /Sign In to Accept Invitation/i }).click();
+    await expect(page).toHaveURL(/\/login\?callbackUrl=/, { timeout: 10_000 });
+
+    await loginWithCredentials(page, colleagueUser.email, colleagueUser.password, /\/invitations\/accept/);
+    await page.getByRole("button", { name: /Accept Invitation/i }).click();
+    await expect(page.locator("body")).toContainText(/Invitation Accepted/i, { timeout: 15_000 });
   });
 
   // -------------------------------------------------------------

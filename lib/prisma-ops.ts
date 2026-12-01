@@ -1,5 +1,7 @@
+
 import { PrismaClient } from "./generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { getPgPoolMax } from "@/lib/env";
 
 const globalForOpsPrisma = globalThis as unknown as {
   opsPrisma?: PrismaClient;
@@ -27,8 +29,11 @@ export function getOpsPrismaClient(): PrismaClient {
     );
   }
 
+  const maxPool = getPgPoolMax();
   const adapter = new PrismaPg({
     connectionString,
+    options: "-c TimeZone=UTC",
+    ...(maxPool !== undefined ? { max: maxPool } : {}),
   });
 
   opsPrismaInstance = new PrismaClient({
@@ -58,12 +63,15 @@ export const prismaOps = new Proxy(
   {
     get(target, prop) {
       void target;
+
       if (prop === "then") {
         return undefined;
       }
+
       if (prop === Symbol.toStringTag) {
         return "PrismaClient";
       }
+
       if (ignoredMetaProperties.has(prop)) {
         return undefined;
       }
@@ -77,25 +85,33 @@ export const prismaOps = new Proxy(
 
       return value;
     },
+
     has(target, prop) {
       void target;
+
       if (ignoredMetaProperties.has(prop)) {
         return false;
       }
+
       const client = getOpsPrismaClient();
       return Reflect.has(client, prop);
     },
+
     getPrototypeOf() {
       return PrismaClient.prototype;
     },
+
     getOwnPropertyDescriptor(target, prop) {
       void target;
+
       if (ignoredMetaProperties.has(prop)) {
         return undefined;
       }
+
       const client = getOpsPrismaClient();
       return Reflect.getOwnPropertyDescriptor(client, prop);
     },
+
     ownKeys() {
       const client = getOpsPrismaClient();
       return Reflect.ownKeys(client);

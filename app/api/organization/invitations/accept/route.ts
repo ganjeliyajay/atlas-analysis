@@ -1,25 +1,22 @@
-
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { prismaOps } from "@/lib/prisma-ops";
+import { prisma } from "@/lib/prisma";
 import { ACTIVE_ORG_COOKIE_NAME } from "@/lib/organization";
 import { cookies } from "next/headers";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import { z } from "zod";
-import { isOrgRole } from "@/lib/permissions";
 
 const acceptSchema = z.object({
   token: z.string().trim().min(1, "Invitation token is required"),
 });
 
-class InvitationError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: number
-  ) {
-    super(message);
-    this.name = "InvitationError";
-  }
+interface AcceptInvitationRow {
+  success: boolean;
+  error_code: string;
+  organization_id: string | null;
+  organization_name: string | null;
+  organization_slug: string | null;
+  organization_role: string | null;
 }
 
 export const POST = auth(async function POST(req) {
@@ -32,197 +29,127 @@ export const POST = auth(async function POST(req) {
           message: "Authentication required to accept invitation",
           requiresAuth: true,
         },
-        { status: 401 }
-      );
-    }
-
-    const authenticatedEmail = session.user.email?.trim().toLowerCase();
-
-    if (!authenticatedEmail) {
-      return NextResponse.json(
-        { message: "Your account does not have a verified email address" },
-        { status: 403 }
+        { status: 401 },
       );
     }
 
     let body: unknown;
-
     try {
       body = await req.json();
     } catch {
       return NextResponse.json(
         { message: "Invalid JSON request body" },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     const validation = acceptSchema.safeParse(body);
-
     if (!validation.success) {
       return NextResponse.json(
         {
-          message:
-            validation.error.issues[0]?.message ?? "Invalid invitation token",
+          message: validation.error.issues[0]?.message ?? "Invalid invitation token",
         },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     const { token } = validation.data;
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
 
-    const tokenHash = crypto
-      .createHash("sha256")
-      .update(token)
-      .digest("hex");
-
-    // Initial lookup. The token is a high-entropy secret.
-    const invitation = await prismaOps.invitation.findUnique({
-      where: { tokenHash },
-      include: {
-        organization: true,
-      },
+    // Execute atomic invitation acceptance via SECURITY DEFINER function under atlas_app
+    const rows = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.user_id', ${session.user.id}, true);`;
+      return await tx.$queryRaw<AcceptInvitationRow[]>`
+        SELECT * FROM public.accept_organization_invitation(${tokenHash});
+      `;
     });
 
-    if (!invitation) {
-      return NextResponse.json(
-        { message: "Invalid or nonexistent invitation token" },
-        { status: 404 }
-      );
-    }
+    const result = rows[0];
 
-    // Do not allow an invitation to be accepted by another account.
-    if (invitation.email.trim().toLowerCase() !== authenticatedEmail) {
-      return NextResponse.json(
-        {
-          message:
-            "This invitation was sent to a different email address. Please sign in with the invited account.",
-        },
-        { status: 403 }
-      );
-    }
+    if (!result || !result.success) {
+      const code = result?.error_code ?? "UNKNOWN_ERROR";
 
-    if (invitation.status !== "pending") {
-      return NextResponse.json(
-        {
-          message: `This invitation has already been ${invitation.status}`,
-        },
-        { status: 400 }
-      );
-    }
-
-    if (invitation.expiresAt.getTime() <= Date.now()) {
-      return NextResponse.json(
-        {
-          message:
-            "This invitation has expired. Please ask for a new invitation.",
-        },
-        { status: 410 }
-      );
-    }
-
-    // Never create a membership with an unknown database role.
-    if (!isOrgRole(invitation.role)) {
-      console.error("Invalid invitation role:", invitation.role);
-
-      return NextResponse.json(
-        { message: "This invitation contains an invalid role" },
-        { status: 400 }
-      );
-    }
-
-    const acceptedRole = invitation.role;
-
-    // Atomically claim the pending invitation and create membership.
-    // updateMany with status + expiry conditions prevents two concurrent
-    // requests from accepting the same invitation.
-    await prismaOps.$transaction(async (tx) => {
-      const existingMembership =
-        await tx.organizationMember.findUnique({
-          where: {
-            userId_organizationId: {
-              userId: session.user.id,
-              organizationId: invitation.organizationId,
-            },
-          },
-          select: {
-            id: true,
-          },
-        });
-
-      if (existingMembership) {
-        throw new InvitationError(
-          "You are already a member of this organization",
-          409
-        );
+      switch (code) {
+        case "UNAUTHORIZED":
+          return NextResponse.json(
+            { message: "Authentication required" },
+            { status: 401 },
+          );
+        case "EMAIL_NOT_VERIFIED":
+          return NextResponse.json(
+            { message: "Your account does not have a verified email address. Please verify your email first." },
+            { status: 403 },
+          );
+        case "EMAIL_MISMATCH":
+          return NextResponse.json(
+            { message: "This invitation was sent to a different email address. Please sign in with the invited account." },
+            { status: 403 },
+          );
+        case "NOT_FOUND":
+        case "INVALID_TOKEN":
+          return NextResponse.json(
+            { message: "Invalid or nonexistent invitation token" },
+            { status: 404 },
+          );
+        case "EXPIRED":
+          return NextResponse.json(
+            { message: "This invitation has expired. Please ask for a new invitation." },
+            { status: 410 },
+          );
+        case "ALREADY_ACCEPTED":
+        case "ALREADY_CLAIMED":
+          return NextResponse.json(
+            { message: "This invitation has already been accepted" },
+            { status: 400 },
+          );
+        case "ALREADY_REVOKED":
+          return NextResponse.json(
+            { message: "This invitation has already been revoked" },
+            { status: 400 },
+          );
+        case "ALREADY_MEMBER":
+          return NextResponse.json(
+            { message: "You are already a member of this organization" },
+            { status: 409 },
+          );
+        default:
+          return NextResponse.json(
+            { message: `Invitation processing failed: ${code}` },
+            { status: 400 },
+          );
       }
+    }
 
-      const claim = await tx.invitation.updateMany({
-        where: {
-          id: invitation.id,
-          status: "pending",
-          expiresAt: {
-            gt: new Date(),
-          },
-        },
-        data: {
-          status: "accepted",
-        },
-      });
-
-      if (claim.count !== 1) {
-        throw new InvitationError(
-          "This invitation has already been used, revoked, or expired",
-          409
-        );
-      }
-
-      await tx.organizationMember.create({
-        data: {
-          userId: session.user.id,
-          organizationId: invitation.organizationId,
-          role: acceptedRole,
-        },
-      });
-    });
-
-    // Set active organization only after successful acceptance.
+    // Set active organization cookie upon successful acceptance
     const cookieStore = await cookies();
-
     cookieStore.set(
       ACTIVE_ORG_COOKIE_NAME,
-      invitation.organizationId,
+      result.organization_id!,
       {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
         path: "/",
         maxAge: 30 * 24 * 60 * 60,
-      }
+      },
     );
 
     return NextResponse.json({
       success: true,
-      message: `Successfully joined ${invitation.organization.name}`,
+      message: `Successfully joined ${result.organization_name}`,
       organization: {
-        id: invitation.organization.id,
-        name: invitation.organization.name,
-        slug: invitation.organization.slug,
-        role: acceptedRole,
+        id: result.organization_id,
+        name: result.organization_name,
+        slug: result.organization_slug,
+        role: result.organization_role,
       },
     });
   } catch (error) {
-    if (error instanceof InvitationError) {
-      return NextResponse.json(
-        { message: error.message },
-        { status: error.statusCode }
-      );
-    }
-
     console.error("Accept invitation error:", error);
 
     return NextResponse.json(
       { message: "Failed to accept invitation" },
-      { status: 500 }
+      { status: 500 },
     );
   }
 });

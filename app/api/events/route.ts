@@ -34,47 +34,31 @@ type IngestionErrorCode =
 
 type EventInput = {
   eventName: string
-
   userId?: string | null
-
   sessionId?: string | null
-
   properties?: Record<string, unknown> | null
-
   pageUrl?: string | null
-
   country?: string | null
-
   device?: string | null
-
   browser?: string | null
 }
 
 type IngestionResponse = {
   message: string
-
   accepted: number
-
   quota: {
     limit: number
-
     used: number
-
     remaining: number
-
     resetAt: string
   }
 }
 
 async function logIngestionError({
   errorCode,
-
   statusCode,
-
   projectId,
-
   organizationId,
-
   apiKeyHash,
 }: {
   errorCode: IngestionErrorCode
@@ -95,56 +79,38 @@ async function logIngestionError({
         await tx.ingestionErrorLog.create({
           data: {
             errorCode,
-
             statusCode,
-
             projectId,
-
             apiKeyHash: apiKeyHash ?? null,
-
             method: "POST",
-
             endpoint: "/api/events",
           },
         })
       },
     )
   } catch (error) {
-    // Error logging must never break ingestion responses.
-
     console.error("Failed to persist ingestion error log:", error)
   }
 }
 
 const eventSchema = z.object({
   eventName: z.string().trim().min(1).max(100).refine((value) => value !== "__all__", "This event name is reserved"),
-
   userId: z.string().nullable().optional(),
-
   sessionId: z.string().nullable().optional(),
-
   properties: z.record(z.string(), z.unknown()).nullable().optional(),
-
   pageUrl: z.string().nullable().optional(),
-
   country: z.string().nullable().optional(),
-
   device: z.string().nullable().optional(),
-
   browser: z.string().nullable().optional(),
 })
 
 const eventsArraySchema = z
-
   .array(eventSchema)
-
   .min(1)
-
   .max(MAX_BATCH_SIZE)
 
 function getCurrentMonthStartUTC(): Date {
   const now = new Date()
-
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
 }
 
@@ -152,9 +118,7 @@ function getNextMonthStartUTC(periodStart: Date): Date {
   return new Date(
     Date.UTC(
       periodStart.getUTCFullYear(),
-
       periodStart.getUTCMonth() + 1,
-
       1,
     ),
   )
@@ -186,14 +150,11 @@ export async function POST(request: Request) {
       "X-RateLimit-Reset": String(Math.floor(Date.now() / 1000) + 60),
     };
 
-    // 1. Read API key only from Authorization header. Credentials in query
-    // strings can leak into proxy/access logs and browser history.
     const authorization = request.headers.get("authorization")
 
     if (!authorization?.startsWith("Bearer ")) {
       return NextResponse.json(
         { error: "Missing or invalid API key" },
-
         { status: 401 },
       )
     }
@@ -216,13 +177,8 @@ export async function POST(request: Request) {
       )
     }
 
-    // 2. Hash API key to match the stored hash.
-
-    // Stable fingerprint is used for rate limiting and legacy-key lookup.
-    // Dedicated API keys are verified against salted scrypt hashes below.
     apiKeyHash = hashLegacyApiKey(apiKey)
 
-    // 3. Resolve project and organization using secure SECURITY DEFINER procedures (no global ops role needed).
     let project: {
       id: string;
       organizationId: string;
@@ -298,7 +254,7 @@ export async function POST(request: Request) {
         };
       }
     } else {
-      // Fallback: check legacy Project.apiKeyHash for backward compatibility
+
       type LegacyProjectCandidate = {
         id: string;
         organizationId: string;
@@ -376,8 +332,6 @@ export async function POST(request: Request) {
       );
     }
 
-    // 5. Parse JSON body.
-
     const reader = request.body?.getReader();
     const bodyChunks: Uint8Array[] = [];
     let bodyByteLength = 0;
@@ -418,22 +372,16 @@ export async function POST(request: Request) {
     if (body === null) {
       await logIngestionError({
         errorCode: "invalid_json_body",
-
         statusCode: 400,
-
         projectId,
-
         organizationId,
-
         apiKeyHash,
       })
 
       return NextResponse.json(
         { error: "Invalid JSON body" },
-
         {
           status: 400,
-
           headers: rateLimitHeaders,
         },
       )
@@ -449,37 +397,28 @@ export async function POST(request: Request) {
       rawEvents = [body]
     }
 
-    // 6. Validate event batch.
-
     const parsed = eventsArraySchema.safeParse(rawEvents)
 
     if (!parsed.success) {
       await logIngestionError({
         errorCode: "invalid_event",
-
         statusCode: 400,
-
         projectId,
-
         organizationId,
-
         apiKeyHash,
       })
 
       return NextResponse.json(
         {
           error: "Validation failed",
-
           details: parsed.error.issues.map((issue) => ({
             path: issue.path,
-
             message: issue.message,
           })),
         },
 
         {
           status: 400,
-
           headers: rateLimitHeaders,
         },
       )
@@ -490,13 +429,9 @@ export async function POST(request: Request) {
     if (events.length > MAX_BATCH_SIZE) {
       await logIngestionError({
         errorCode: "invalid_batch",
-
         statusCode: 400,
-
         projectId,
-
         organizationId,
-
         apiKeyHash,
       })
 
@@ -507,14 +442,11 @@ export async function POST(request: Request) {
 
         {
           status: 400,
-
           headers: rateLimitHeaders,
         },
       )
     }
 
-    // 7. Consume one shared PostgreSQL token per accepted event.
-    // This is organization-scoped and consistent across application instances.
     const rateLimit = await checkRateLimit({
       organizationId,
       key: `ingest:${apiKeyHash}`,
@@ -546,8 +478,6 @@ export async function POST(request: Request) {
         },
       )
     }
-
-    // 8. Idempotency-Key is optional.
 
     idempotencyKey = request.headers.get("idempotency-key")?.trim() || null
 
@@ -690,8 +620,6 @@ export async function POST(request: Request) {
         }
 
         if (idempotencyKey) {
-          // Reserve only after quota succeeds. A duplicate-key race rolls
-          // back the quota increment because both operations share this transaction.
           await tx.ingestionIdempotencyKey.create({
             data: {
               projectId: project.id,
@@ -702,9 +630,7 @@ export async function POST(request: Request) {
           })
         }
 
-        // Assign stable event IDs/timestamps before insertion so the post-commit
-        // live notification refers to the exact records that were persisted.
-        const persistedEvents = events.map((event) => ({
+         const persistedEvents = events.map((event) => ({
           id: randomUUID(),
           eventName: event.eventName,
           userId: event.userId ?? null,
@@ -726,35 +652,25 @@ export async function POST(request: Request) {
         });
 
         const currentUsed = usageIncrement[0]?.eventCount ?? 0;
-
         const responseBody: IngestionResponse = {
           message: "Events ingested successfully",
-
           accepted: createdEvents.count,
-
           quota: {
             limit: quota,
-
             used: currentUsed,
-
             remaining: Math.max(
               0,
-
               quota - currentUsed,
             ),
-
             resetAt: resetAt.toISOString(),
           },
         }
-
-        // Store response for idempotent replay.
 
         if (idempotencyKey) {
           await tx.ingestionIdempotencyKey.update({
             where: {
               projectId_key: {
                 projectId: project.id,
-
                 key: idempotencyKey,
               },
             },
@@ -787,86 +703,58 @@ export async function POST(request: Request) {
       },
     )
 
-    // 11. Return quota exceeded response.
-
     if (result.quotaExceeded) {
       await logIngestionError({
         errorCode: "quota_exceeded",
-
         statusCode: 429,
-
         projectId,
-
         organizationId,
-
         apiKeyHash,
       })
 
       return NextResponse.json(
         {
           error: "quota_exceeded",
-
           message: "Monthly event quota has been reached.",
-
           quota,
-
           used: result.used,
-
           remaining: Math.max(0, quota - result.used),
-
           resetAt: resetAt.toISOString(),
         },
 
         {
           status: 429,
-
           headers: {
             ...rateLimitHeaders,
-
             "X-Event-Quota-Limit": String(quota),
-
             "X-Event-Quota-Used": String(result.used),
-
             "X-Event-Quota-Remaining": "0",
-
             "X-Event-Quota-Reset": resetAt.toISOString(),
           },
         },
       )
     }
 
-    // Broadcast only after the database transaction commits. This prevents
-    // SSE consumers from observing events that may later roll back.
     for (const event of result.broadcastEvents) {
       try {
         eventHub.publish(organizationId, event);
       } catch (broadcastError) {
-        // The database commit is authoritative. A broken SSE listener must
-        // not turn a successful ingestion into a retryable HTTP failure.
         console.error("Live event broadcast failed:", broadcastError);
       }
     }
-
-    // 12. Return accepted response.
 
     return NextResponse.json(result.responseBody, {
       status: 202,
 
       headers: {
         ...rateLimitHeaders,
-
         "X-Event-Quota-Limit": String(quota),
-
         "X-Event-Quota-Used": String(result.used),
-
         "X-Event-Quota-Remaining": String(Math.max(0, quota - result.used)),
-
         "X-Event-Quota-Reset": resetAt.toISOString(),
       },
     })
   } catch (error) {
-    // 13. Handle duplicate idempotency key.
-
     if (
       error instanceof Error &&
       "code" in error &&
@@ -884,7 +772,6 @@ export async function POST(request: Request) {
               where: {
                 projectId_key: {
                   projectId: projectId!,
-
                   key: idempotencyKey!,
                 },
               },
@@ -893,21 +780,15 @@ export async function POST(request: Request) {
         )
 
         if (existing && existing.expiresAt > new Date()) {
-          // Same key but different payload is a conflict.
-
           if (
             incomingPayloadHash &&
             existing.payloadHash !== incomingPayloadHash
           ) {
             await logIngestionError({
               errorCode: "idempotency_conflict",
-
               statusCode: 409,
-
               projectId,
-
               organizationId,
-
               apiKeyHash,
             })
 
@@ -921,13 +802,10 @@ export async function POST(request: Request) {
             )
           }
 
-          // Same key and payload: return stored response.
-
           if (existing.response) {
             return NextResponse.json(
               {
                 ...(existing.response as Record<string, unknown>),
-
                 duplicate: true,
               },
 
@@ -938,7 +816,6 @@ export async function POST(request: Request) {
       } catch (duplicateError) {
         console.error(
           "Idempotency replay lookup error:",
-
           duplicateError,
         )
       }
@@ -946,29 +823,22 @@ export async function POST(request: Request) {
 
     console.error("Event ingestion error:", {
       error,
-
       message: error instanceof Error ? error.message : String(error),
-
       stack: error instanceof Error ? error.stack : undefined,
     })
 
     if (projectId && organizationId) {
       await logIngestionError({
         errorCode: "internal_server_error",
-
         statusCode: 500,
-
         projectId,
-
         organizationId,
-
         apiKeyHash,
       })
     }
 
     return NextResponse.json(
       { error: "Internal server error" },
-
       { status: 500 },
     )
   }

@@ -106,5 +106,41 @@ describe("Email Provider System", () => {
       const provider = createEmailProvider();
       expect(provider.name).toBe("resend");
     });
+
+    it("activates LocalFileEmailCaptureProvider only when strictly local and non-Vercel", () => {
+      const origOutbox = process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH;
+      const origVercel = process.env.VERCEL_ENV;
+      const origUrl = process.env.NEXTAUTH_URL;
+      const origDb = process.env.DATABASE_URL_APP;
+      try {
+        delete process.env.RESEND_API_KEY;
+        delete process.env.VERCEL_ENV;
+        process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH = "test-results/unit-capture.ndjson";
+        process.env.NEXTAUTH_URL = "http://localhost:3000";
+        process.env.DATABASE_URL_APP = "postgresql://atlas_app@127.0.0.1:5433/atlas_analytics_test";
+
+        expect(createEmailProvider().name).toBe("local-file-capture");
+
+        process.env.VERCEL_ENV = "production";
+        expect(createEmailProvider().name).not.toBe("local-file-capture");
+
+        delete process.env.VERCEL_ENV;
+        process.env.NEXTAUTH_URL = "https://atlas.example.com";
+        expect(createEmailProvider().name).not.toBe("local-file-capture");
+
+        process.env.NEXTAUTH_URL = "http://localhost:3000";
+        process.env.DATABASE_URL_APP = "postgresql://atlas_app@ep-cool-db.us-east-2.aws.neon.tech/neondb";
+        expect(createEmailProvider().name).not.toBe("local-file-capture");
+      } finally {
+        if (origOutbox === undefined) delete process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH;
+        else process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH = origOutbox;
+        if (origVercel === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = origVercel;
+        if (origUrl === undefined) delete process.env.NEXTAUTH_URL;
+        else process.env.NEXTAUTH_URL = origUrl;
+        if (origDb === undefined) delete process.env.DATABASE_URL_APP;
+        else process.env.DATABASE_URL_APP = origDb;
+      }
+    });
   });
 });

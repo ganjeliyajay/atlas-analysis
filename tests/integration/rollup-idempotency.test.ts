@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll } from "vitest";
+import pg from "pg";
 import { prismaOps } from "@/lib/prisma-ops";
 import { testFixturePrisma } from "@/tests/test-client";
-import { rebuildEventRollups } from "@/lib/analytics/rollups";
+import { RollupInProgressError, rebuildEventRollups } from "@/lib/analytics/rollups";
 
 describe("Rollup engine UTC bucketing and idempotency verification", () => {
   let testOrgId: string;
@@ -147,5 +148,33 @@ describe("Rollup engine UTC bucketing and idempotency verification", () => {
 
     expect(count1).toBe(count2);
     expect(run1.dailyBucketsRebuilt).toBe(run2.dailyBucketsRebuilt);
+  });
+
+  it("fails fast with RollupInProgressError when another transaction holds the rollup lock", async () => {
+    const opsUrl = process.env.DATABASE_URL_OPS;
+    if (!opsUrl) {
+      throw new Error("DATABASE_URL_OPS must be configured for rollup concurrency test");
+    }
+
+    const holder = new pg.Client({ connectionString: opsUrl });
+    await holder.connect();
+
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(0, hashtext('atlas_event_rollups'))");
+
+      await expect(rebuildEventRollups(new Date("2026-11-10T12:00:00.000Z"))).rejects.toBeInstanceOf(
+        RollupInProgressError,
+      );
+
+      await holder.query("ROLLBACK");
+
+      const result = await rebuildEventRollups(new Date("2026-11-10T12:00:00.000Z"));
+      expect(result.hourlyBucketsRebuilt).toBeGreaterThanOrEqual(0);
+      expect(result.dailyBucketsRebuilt).toBeGreaterThanOrEqual(0);
+    } finally {
+      await holder.query("ROLLBACK").catch(() => {});
+      await holder.end();
+    }
   });
 });

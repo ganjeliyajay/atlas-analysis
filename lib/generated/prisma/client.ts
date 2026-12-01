@@ -111,3 +111,13 @@ export type EventDailyRollup = Prisma.EventDailyRollupModel
  * 
  */
 export type AuditLog = Prisma.AuditLogModel
+/**
+ * Model VerificationToken
+ *
+ */
+export type VerificationToken = Prisma.VerificationTokenModel
+/**
+ * Model AuthRateLimit
+ *
+ */
+export type AuthRateLimit = Prisma.AuthRateLimitModel

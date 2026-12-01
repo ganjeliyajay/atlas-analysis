@@ -122,7 +122,7 @@ export default function HomePage() {
 
         <div className="inline-flex items-center gap-2 rounded-full border border-indigo-500/30 bg-indigo-950/40 px-3.5 py-1 text-xs font-medium text-indigo-300 mb-6">
           <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-          <span>Production-grade Frontend Design &amp; Realistic Telemetry Datasets</span>
+          <span>Multi-Tenant Product Analytics &amp; PostgreSQL RLS Isolation</span>
         </div>
 
         <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white max-w-4xl leading-tight">
@@ -167,8 +167,8 @@ export default function HomePage() {
         {/* Quick App Route Directory */}
         <div className="mt-12 w-full max-w-4xl rounded-2xl border border-slate-800 bg-[#0F172A]/80 p-5 shadow-2xl backdrop-blur-sm text-left">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3 flex items-center justify-between">
-            <span>Explore All 14 Complete Frontend Surfaces</span>
-            <span className="text-indigo-400 font-mono text-[11px]">100% Ready with Dummy Data</span>
+            <span>Explore Platform Surfaces</span>
+            <span className="text-indigo-400 font-mono text-[11px]">PostgreSQL-Backed Telemetry</span>
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -202,6 +202,7 @@ export default function HomePage() {
             return (
               <Link
                 key={feat.title}
+
                 href={feat.href}
                 className="group rounded-xl border border-slate-800/80 bg-[#0F172A]/70 p-5 hover:border-indigo-500/50 hover:bg-[#0F172A] transition-all duration-200 flex flex-col justify-between"
               >

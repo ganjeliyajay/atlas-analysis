@@ -1,8 +1,20 @@
 import React from 'react';
 import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { ShieldCheck, ArrowLeft, Server } from 'lucide-react';
+import { auth } from '@/auth';
 
-export default function OpsLayout({ children }: { children: React.ReactNode }) {
+export default async function OpsLayout({ children }: { children: React.ReactNode }) {
+  const session = await auth();
+
+  if (!session?.user?.id) {
+    redirect('/login');
+  }
+
+  if (session.user.role !== 'superadmin') {
+    redirect('/dashboard');
+  }
+
   return (
     <div className="min-h-screen bg-[#070A10] text-slate-100 flex flex-col">
       {/* Platform Admin Top Header */}
@@ -30,7 +42,7 @@ export default function OpsLayout({ children }: { children: React.ReactNode }) {
               Ops Console
             </span>
             <span className="hidden md:inline-flex rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/20">
-              INTERNAL ROOT ACCESS
+              OPS ISOLATED ROLE
             </span>
           </div>
         </div>
@@ -38,7 +50,7 @@ export default function OpsLayout({ children }: { children: React.ReactNode }) {
         <div className="flex items-center gap-4 text-xs">
           <div className="hidden sm:flex items-center gap-2 text-slate-400 font-mono">
             <Server className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Cluster: us-east-prod-01</span>
+            <span>Environment: Production Ops</span>
           </div>
 
           <div className="flex items-center gap-2">
@@ -55,4 +67,3 @@ export default function OpsLayout({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-

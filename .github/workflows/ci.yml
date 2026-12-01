@@ -40,8 +40,12 @@ jobs:
       ATLAS_MIGRATOR_PASSWORD: atlas_migrator_ci_password
       ATLAS_APP_PASSWORD: atlas_app_ci_password
       ATLAS_OPS_PASSWORD: atlas_ops_ci_password
+      ATLAS_EXPECTED_DATABASE: atlas_analytics_test
+      ATLAS_TIER1_CONFIRM: I_CONFIRM_MANAGED_POSTGRES_PROVISIONING
       AUTH_SECRET: ci-only-auth-secret-change-me-32-bytes-minimum
-      NEXTAUTH_SECRET: ci-only-nextauth-secret-change-me-32
+      NEXTAUTH_SECRET: ci-only-auth-secret-change-me-32-bytes-minimum
+      RATE_LIMIT_SECRET: ci-only-rate-limit-secret-change-me-32-bytes
+      AUTH_URL: http://localhost:3000
       NEXTAUTH_URL: http://localhost:3000
       BASE_URL: http://localhost:3000
       CRON_SECRET: ci-only-cron-secret

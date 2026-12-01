@@ -2,22 +2,45 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Activity, Mail, ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { Activity, Mail, ArrowLeft, CheckCircle2, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email) return;
+
+    setErrorMessage('');
     setLoading(true);
-    setTimeout(() => {
-      setLoading(false);
+
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setErrorMessage(data.message || 'Failed to submit password reset request. Please try again.');
+        return;
+      }
+
       setSubmitted(true);
-    }, 600);
+    } catch (err) {
+      console.error('Forgot password submission error:', err);
+      setErrorMessage('An unexpected error occurred. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -66,6 +89,13 @@ export default function ForgotPasswordPage() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              {errorMessage && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-950/40 p-3 text-xs text-rose-300 flex items-start gap-2.5">
+                  <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{errorMessage}</span>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
                   Work Email Address
@@ -89,7 +119,14 @@ export default function ForgotPasswordPage() {
                   disabled={loading}
                   className="w-full justify-center py-2.5 text-xs font-semibold"
                 >
-                  {loading ? 'Sending link...' : 'Send Password Reset Link'}
+                  {loading ? (
+                    <span className="flex items-center gap-2">
+                      <span className="h-3.5 w-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                      <span>Sending link...</span>
+                    </span>
+                  ) : (
+                    'Send Password Reset Link'
+                  )}
                 </Button>
               </div>
 
@@ -109,4 +146,3 @@ export default function ForgotPasswordPage() {
     </div>
   );
 }
-

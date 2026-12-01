@@ -1,8 +1,17 @@
 import { describe, expect, it, afterAll } from "vitest";
 import { LiveEventHub, LiveEventPayload } from "@/lib/analytics/event-hub";
+import { validateDatabaseUrl } from "@/tests/database-safety";
 
 describe("LiveEventHub Multi-Instance Cross-Node Communication", () => {
-  const dbUrl = process.env.DATABASE_URL_TEST || process.env.DATABASE_URL_MIGRATION || process.env.DATABASE_URL;
+  const dbUrl = process.env.DATABASE_URL_TEST_FIXTURES;
+
+  if (!dbUrl?.trim()) {
+    throw new Error(
+      "DATABASE_URL_TEST_FIXTURES is required for SSE multi-instance tests."
+    );
+  }
+
+  validateDatabaseUrl("DATABASE_URL_TEST_FIXTURES", dbUrl);
   let instanceA: LiveEventHub | null = null;
   let instanceB: LiveEventHub | null = null;
 

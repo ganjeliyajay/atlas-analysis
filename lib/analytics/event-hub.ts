@@ -39,18 +39,38 @@ export class LiveEventHub {
 
   private initPostgresListener(customDatabaseUrl?: string) {
     const connStr =
-      customDatabaseUrl ||
-      process.env.DATABASE_URL_APP ||
-      process.env.DATABASE_URL;
+      customDatabaseUrl?.trim() ||
+      process.env.DATABASE_URL_LIVE_EVENTS?.trim() ||
+      process.env.DATABASE_URL_APP?.trim();
 
-    // When no connection string is provided, or in test environment without an explicit customDatabaseUrl, fall back to in-memory
-    if (!connStr || (process.env.NODE_ENV === "test" && !customDatabaseUrl)) {
+    const pgListenDisabled =
+      !customDatabaseUrl &&
+      (process.env.ATLAS_DISABLE_PG_LISTEN === "true" ||
+        (process.env.VERCEL === "1" && !process.env.DATABASE_URL_LIVE_EVENTS?.trim()));
+
+    // When no connection string is provided, in test environment without customDatabaseUrl,
+    // or on Vercel/serverless without a dedicated session listener URL, fall back to in-memory.
+    if (!connStr || pgListenDisabled || (process.env.NODE_ENV === "test" && !customDatabaseUrl)) {
       return;
+    }
+
+    let listenerConnStr = connStr;
+    if (!customDatabaseUrl && !process.env.DATABASE_URL_LIVE_EVENTS?.trim()) {
+      try {
+        const parsed = new URL(connStr);
+        // PgBouncer transaction poolers (e.g. Render port 6432) do not support session LISTEN/NOTIFY.
+        if (parsed.port === "6432") {
+          return;
+        }
+        listenerConnStr = parsed.toString();
+      } catch {
+        return;
+      }
     }
 
     try {
       this.publisherPool = new pg.Pool({
-        connectionString: connStr,
+        connectionString: listenerConnStr,
         max: 2,
         idleTimeoutMillis: 30000,
       });
@@ -58,7 +78,7 @@ export class LiveEventHub {
       const startListener = async () => {
         if (this.isListening) return;
         try {
-          const client = new pg.Client({ connectionString: connStr });
+          const client = new pg.Client({ connectionString: listenerConnStr });
           await client.connect();
           await client.query("LISTEN atlas_live_events");
           this.listenerClient = client;
@@ -75,13 +95,12 @@ export class LiveEventHub {
                 this.emitter.emit(this.channel(data.organizationId), data.event);
               }
             } catch {
-              // Ignore unparseable wire frames
             }
           });
 
           client.on("error", () => {
             this.isListening = false;
-            try { client.end(); } catch {}
+            try { client.end(); } catch { }
             this.listenerClient = null;
             setTimeout(startListener, 5000);
           });
@@ -93,7 +112,6 @@ export class LiveEventHub {
 
       void startListener();
     } catch {
-      // Graceful fallback to local in-memory pub/sub
     }
   }
 
@@ -102,13 +120,13 @@ export class LiveEventHub {
     if (this.listenerClient) {
       try {
         await this.listenerClient.end();
-      } catch {}
+      } catch { }
       this.listenerClient = null;
     }
     if (this.publisherPool) {
       try {
         await this.publisherPool.end();
-      } catch {}
+      } catch { }
       this.publisherPool = null;
     }
     this.emitter.removeAllListeners();
@@ -119,17 +137,10 @@ export class LiveEventHub {
     return `tenant:${organizationId}`;
   }
 
-  /**
-   * Publish an ingested event to all live SSE subscribers of that tenant.
-   * Dispatches immediately to local clients and broadcasts to other cluster instances via PostgreSQL NOTIFY.
-   */
   publish(organizationId: string, event: LiveEventPayload): void {
     if (!organizationId) return;
 
-    // 1. Immediate local dispatch
     this.emitter.emit(this.channel(organizationId), event);
-
-    // 2. Multi-instance broadcast across cluster via PostgreSQL
     if (this.publisherPool) {
       const payload: WireMessage = {
         instanceId: this.instanceId,
@@ -138,21 +149,15 @@ export class LiveEventHub {
       };
 
       const serialized = JSON.stringify(payload);
-      // PostgreSQL NOTIFY payload boundary is 8000 bytes
       if (serialized.length <= 7500) {
         this.publisherPool
           .query("SELECT pg_notify('atlas_live_events', $1)", [serialized])
           .catch(() => {
-            // Non-fatal; local subscribers were already served
           });
       }
     }
   }
 
-  /**
-   * Subscribe an active SSE stream to live events for an organization.
-   * Enforces connection limits per tenant and clean unsubscribe teardown.
-   */
   subscribe(
     organizationId: string,
     listener: (event: LiveEventPayload) => void
@@ -164,7 +169,7 @@ export class LiveEventHub {
       return {
         ok: false,
         reason: `Maximum concurrent live streams (${this.MAX_SUBSCRIBERS_PER_TENANT}) reached for this organization`,
-        unsubscribe: () => {},
+        unsubscribe: () => { },
       };
     }
 
@@ -188,7 +193,6 @@ export class LiveEventHub {
   }
 }
 
-// Global singleton across hot reloads in dev
 const globalForEventHub = globalThis as unknown as {
   atlasEventHub?: LiveEventHub;
 };

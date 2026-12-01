@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { loginWithCredentials, registerAndVerifyUser } from "./helpers/auth-flows";
 
 test.describe("ATLAS Multi-Tenant Analytics E2E Suite", () => {
   const timestamp = Date.now();
@@ -22,27 +23,16 @@ test.describe("ATLAS Multi-Tenant Analytics E2E Suite", () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test("3. Registration and initial organization setup", async ({ page }) => {
-    await page.goto("/register");
-    await expect(page.locator("h2, h1")).toContainText(/Create|Register|Get Started/i);
+  test("3. Registration, email verification, and initial organization setup", async ({ page }) => {
+    await registerAndVerifyUser(page, {
+      name: testUser.name,
+      email: testUser.email,
+      password: testUser.password,
+      verifyUnverifiedBlock: true,
+    });
 
-    // Form inputs
-    const nameInput = page.locator('input[placeholder="Jay Vora"]');
-    const emailInput = page.locator('input[placeholder="jay@company.io"]');
-    const passwordInput = page.locator('input[placeholder="At least 8 characters"]');
-    const confirmPasswordInput = page.locator('input[placeholder="Repeat your password"]');
-
-    if (await nameInput.count() > 0) await nameInput.fill(testUser.name);
-    if (await emailInput.count() > 0) await emailInput.fill(testUser.email);
-    if (await passwordInput.count() > 0) await passwordInput.fill(testUser.password);
-    if (await confirmPasswordInput.count() > 0) await confirmPasswordInput.fill(testUser.password);
-
-    const submitBtn = page.locator('button[type="submit"]');
-    if (await submitBtn.count() > 0) {
-      await submitBtn.click();
-      // Should redirect to dashboard or login
-      await expect(page).toHaveURL(/\/(dashboard|login)/, { timeout: 15_000 });
-    }
+    await loginWithCredentials(page, testUser.email, testUser.password, /\/dashboard/);
+    await expect(page.locator("body")).toBeVisible();
   });
 
   test("4. Public Ingestion API verifies authentication & schema", async ({ request }) => {

@@ -16,8 +16,8 @@ describe("audit_logs database role permission boundary", () => {
   });
 
   afterAll(async () => {
-    await appClient.end().catch(() => {});
-    await opsClient.end().catch(() => {});
+    await appClient.end().catch(() => { });
+    await opsClient.end().catch(() => { });
   });
 
   it("proves atlas_app is strictly forbidden from querying audit_logs (SELECT)", async () => {
@@ -76,10 +76,18 @@ describe("audit_logs database role permission boundary", () => {
     expect(insertResult.rowCount).toBe(1);
   });
 
-  it("proves atlas_ops can read audit_logs for platform governance (SELECT)", async () => {
-    const result = await opsClient.query('SELECT count(*) FROM "audit_logs";');
-    expect(result.rows).toBeDefined();
-    expect(Number(result.rows[0].count)).toBeGreaterThanOrEqual(1);
+  it("proves atlas_ops cannot read audit_logs (SELECT)", async () => {
+    let queryError: (Error & { code?: string }) | null = null;
+
+    try {
+      await opsClient.query('SELECT count(*) FROM "audit_logs";');
+    } catch (err: unknown) {
+      queryError = err as Error & { code?: string };
+    }
+
+    expect(queryError).not.toBeNull();
+    expect(queryError?.code).toBe("42501");
+    expect(queryError?.message.toLowerCase()).toContain("permission denied");
   });
 
   it("proves atlas_ops is strictly forbidden from deleting audit_logs (DELETE)", async () => {

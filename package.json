@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build --webpack",
+    "build": "npm run db:generate && next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
@@ -18,12 +18,16 @@
     "db:generate": "prisma generate --config prisma7.config.ts",
     "db:tier1": "node scripts/db-tier1-provision-roles.mjs",
     "db:tier3": "node scripts/db-tier3-normalize-ownership.mjs",
+    "db:render:preflight": "node scripts/db-render-preflight.mjs",
+    "db:render:bootstrap": "node scripts/db-render-bootstrap-migrations.mjs",
+    "db:render:verify-roles": "node scripts/verify-render-roles.mjs",
+    "db:render:inspect-bootstrap": "node scripts/inspect-render-bootstrap-state.mjs",
     "test:ingest": "node --env-file-if-exists=.env scripts/test-ingestion.mjs",
     "test:rollups": "node --env-file-if-exists=.env scripts/test-rollup-idempotency.mjs",
     "audit:lighthouse": "node scripts/audit-lighthouse.mjs",
     "package:release": "node scripts/package-release.mjs",
     "verify:release": "node scripts/verify-release-package.mjs",
-    "check:release-scripts": "node --check scripts/package-release.mjs && node --check scripts/verify-release-package.mjs && node --check scripts/db-tier1-provision-roles.mjs && node --check scripts/db-tier3-normalize-ownership.mjs && node --check scripts/deploy/verify-staging-target.mjs && node --check scripts/benchmark-full-ingestion.mjs && node --check scripts/benchmark-5m-ingestion-scale.mjs && node --check scripts/audit-lighthouse.mjs"
+    "check:release-scripts": "node --check scripts/package-release.mjs && node --check scripts/verify-release-package.mjs && node --check scripts/db-mutation-safety.mjs && node --check scripts/render-pg-connection.mjs && node --check scripts/db-tier1-provision-roles.mjs && node --check scripts/db-tier3-normalize-ownership.mjs && node --check scripts/db-render-preflight.mjs && node --check scripts/db-render-bootstrap-migrations.mjs && node --check scripts/verify-render-roles.mjs && node --check scripts/inspect-render-bootstrap-state.mjs && node --check scripts/inspect-member-role-migration.mjs && node --check scripts/deploy/verify-staging-target.mjs && node --check scripts/benchmark-full-ingestion.mjs && node --check scripts/benchmark-5m-ingestion-scale.mjs && node --check scripts/audit-lighthouse.mjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",

@@ -202,7 +202,7 @@ export const POST = auth(async function POST(req) {
     );
 
     // Send invitation email
-    await emailService.sendInvitationEmail({
+    const emailResult = await emailService.sendInvitationEmail({
       to: email,
       organizationName: org.name,
       inviterName: session.user.name || "A team member",
@@ -210,6 +210,10 @@ export const POST = auth(async function POST(req) {
       inviteToken: rawToken,
       expiresAt,
     });
+
+    if (!emailResult.success) {
+      console.warn("[INVITATION] Invitation created, but email delivery failed:", emailResult.error);
+    }
 
     return NextResponse.json(
       {

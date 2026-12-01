@@ -1,26 +1,55 @@
-
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse, connection } from "next/server";
 import { prisma } from "@/lib/prisma";
 
+export const dynamic = "force-dynamic";
+
+function isMetricsAuthorized(request: Request): boolean {
+  const secret = process.env.CRON_SECRET;
+  const authorization = request.headers.get("authorization");
+  if (!secret || !authorization?.startsWith("Bearer ")) return false;
+
+  const supplied = Buffer.from(authorization.slice(7));
+  const expected = Buffer.from(secret);
+  return (
+    supplied.length === expected.length &&
+    timingSafeEqual(supplied, expected)
+  );
+}
+
 export async function GET(request: Request) {
-  await connection();
+  try {
+    await connection();
+  } catch {
+    // connection() throws when executed outside Next.js request scope in test runners
+  }
 
   const startTime = Date.now();
 
   try {
     const { searchParams } = new URL(request.url);
-    const pingOnly = searchParams.get("ping") === "true";
+    const wantsMetrics = searchParams.get("metrics") === "true";
 
-    // Check database connectivity
+    // If sensitive metrics are explicitly requested, require operator authorization
+    if (wantsMetrics && !isMetricsAuthorized(request)) {
+      return NextResponse.json(
+        { error: "Authentication required to access system metrics." },
+        { status: 401 }
+      );
+    }
+
+    // Check database connectivity and query execution capability
     await prisma.$connect();
-
-    // Check that the database can execute a query
     await prisma.$queryRaw`SELECT 1`;
 
     const responseTime = Date.now() - startTime;
 
-    // Avoid unnecessary counting for ping requests
-    const userCount = pingOnly ? null : await prisma.user.count();
+    // Only query business metrics when authenticated operator explicitly requests it
+    let metrics: { userCount: number } | undefined;
+    if (wantsMetrics) {
+      const userCount = await prisma.user.count();
+      metrics = { userCount };
+    }
 
     return NextResponse.json({
       status: "healthy",
@@ -33,7 +62,7 @@ export async function GET(request: Request) {
           status: "connected",
         },
       },
-      ...(pingOnly ? {} : { metrics: { userCount } }),
+      ...(metrics ? { metrics } : {}),
       checkedAt: new Date().toISOString(),
     });
   } catch (error) {

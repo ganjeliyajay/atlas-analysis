@@ -1,49 +1,78 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { Activity, Eye, EyeOff, Lock, Mail, ArrowRight, Sparkles } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Activity, Eye, EyeOff, Lock, Mail, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { signIn } from 'next-auth/react';
 
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [isUnverified, setIsUnverified] = useState(false);
 
-const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
-  e.preventDefault();
-  setLoading(true);
+  const isParamUnverified = searchParams.get('error') === 'EmailNotVerified' || searchParams.get('error') === 'EMAIL_NOT_VERIFIED';
+  const rawCallbackUrl = searchParams.get('callbackUrl') || '/dashboard';
+  const safeCallbackUrl =
+    rawCallbackUrl.startsWith('/') && !rawCallbackUrl.startsWith('//')
+      ? rawCallbackUrl
+      : '/dashboard';
+  const paramSuccessMessage = searchParams.get('verified') === 'true'
+    ? 'Your email address has been successfully verified! You can now sign in.'
+    : searchParams.get('reset') === 'true'
+    ? 'Your password has been successfully reset! Please sign in with your new password.'
+    : searchParams.get('registered') === 'true'
+    ? 'Account created! Please check your email to verify your address before signing in.'
+    : '';
 
-  try {
-    const result = await signIn("credentials", {
-      email,
-      password,
-      redirect: false,
-    });
+  const activeErrorMessage = errorMessage || (isParamUnverified ? 'Your email address has not been verified yet.' : '');
+  const showUnverifiedLink = isUnverified || isParamUnverified;
 
-    if (result?.error) {
-      alert("Invalid email or password");
-      return;
+  const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMessage('');
+    setIsUnverified(false);
+    setLoading(true);
+
+    try {
+      const result = await signIn('credentials', {
+        email: email.trim().toLowerCase(),
+        password,
+        redirect: false,
+      });
+
+      if (result?.error) {
+        if (
+          result.code === 'EMAIL_NOT_VERIFIED' ||
+          result.error.includes('EMAIL_NOT_VERIFIED') ||
+          result.error.includes('EmailNotVerified')
+        ) {
+          setIsUnverified(true);
+          setErrorMessage('Please verify your email address before signing in.');
+        } else if (result.code === 'RATE_LIMITED') {
+          setErrorMessage('Too many login attempts. Please wait a few minutes before trying again.');
+        } else {
+          setErrorMessage('Invalid email or password. Please check your credentials.');
+        }
+        return;
+      }
+
+      router.push(safeCallbackUrl);
+      router.refresh();
+    } catch (error) {
+      console.error('Login error:', error);
+      setErrorMessage('An unexpected error occurred. Please try again.');
+    } finally {
+      setLoading(false);
     }
-
-    router.push("/dashboard");
-    router.refresh();
-  } catch (error) {
-    console.error("Login error:", error);
-    alert("Something went wrong. Please try again.");
-  } finally {
-    setLoading(false);
-  }
-};
-
-  const fillDemoAccount = () => {
-    setEmail('jay@atlasanalytics.io');
-    setPassword('AtlasAnalytics2026!');
   };
 
   return (
@@ -73,20 +102,29 @@ const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
 
         {/* Login Card */}
         <div className="rounded-2xl border border-slate-800 bg-[#0F172A]/90 p-6 sm:p-8 shadow-2xl backdrop-blur-md">
-          {/* Demo account quick banner */}
-          <div className="mb-6 rounded-xl border border-indigo-500/20 bg-indigo-950/30 p-3 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2 text-indigo-300">
-              <Sparkles className="h-4 w-4 text-indigo-400 shrink-0" />
-              <span>Explore as workspace owner</span>
+          {paramSuccessMessage && (
+            <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-950/40 p-3 text-xs text-emerald-300 flex items-start gap-2.5">
+              <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>{paramSuccessMessage}</span>
             </div>
-            <button
-              type="button"
-              onClick={fillDemoAccount}
-              className="font-semibold text-indigo-400 hover:text-indigo-200 underline decoration-indigo-400/50"
-            >
-              Fill Demo Login
-            </button>
-          </div>
+          )}
+
+          {activeErrorMessage && (
+            <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-950/40 p-3 text-xs text-rose-300 flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p>{activeErrorMessage}</p>
+                {showUnverifiedLink && (
+                  <Link
+                    href={`/resend-verification?email=${encodeURIComponent(email)}`}
+                    className="font-semibold text-indigo-400 hover:text-indigo-300 underline block pt-0.5"
+                  >
+                    Resend verification email &rarr;
+                  </Link>
+                )}
+              </div>
+            </div>
+          )}
 
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
@@ -195,3 +233,10 @@ const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
   );
 }
 
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#090D16]" />}>
+      <LoginForm />
+    </Suspense>
+  );
+}
