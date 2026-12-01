@@ -57,6 +57,17 @@ export const POST = auth(async function POST(req, context) {
 
     const invitationId = invitationIdResult.data;
 
+    if (emailService.isConfigured?.() === false) {
+      return NextResponse.json(
+        {
+          error: "Email service not configured",
+          message: "Email service not configured. Cannot resend invitation email.",
+          code: "EMAIL_NOT_CONFIGURED",
+        },
+        { status: 503 }
+      );
+    }
+
     const rawToken = crypto.randomBytes(32).toString("hex");
     const tokenHash = crypto
       .createHash("sha256")
@@ -174,6 +185,16 @@ export const POST = auth(async function POST(req, context) {
       });
 
       if (!emailResult.success) {
+        if (emailResult.code === "EMAIL_NOT_CONFIGURED") {
+          return NextResponse.json(
+            {
+              error: "Email service not configured",
+              message: "Email service not configured. Cannot resend invitation email.",
+              code: "EMAIL_NOT_CONFIGURED",
+            },
+            { status: 503 }
+          );
+        }
         return NextResponse.json(
           {
             message:

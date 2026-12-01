@@ -53,6 +53,17 @@ export async function POST(request: Request) {
       );
     }
 
+    if (emailService.isConfigured?.() === false) {
+      return NextResponse.json(
+        {
+          error: "Email service not configured",
+          message: "Email service not configured. Password reset emails are currently unavailable.",
+          code: "EMAIL_NOT_CONFIGURED",
+        },
+        { status: 503 },
+      );
+    }
+
     // Generic response preventing email enumeration
     const genericResponse = {
       success: true,
@@ -80,6 +91,16 @@ export async function POST(request: Request) {
       });
 
       if (!emailRes.success) {
+        if (emailRes.code === "EMAIL_NOT_CONFIGURED") {
+          return NextResponse.json(
+            {
+              error: "Email service not configured",
+              message: "Email service not configured. Password reset emails are currently unavailable.",
+              code: "EMAIL_NOT_CONFIGURED",
+            },
+            { status: 503 },
+          );
+        }
         console.warn("[FORGOT_PASSWORD] Email delivery failed:", emailRes.error);
       }
     } catch (err) {

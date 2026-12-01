@@ -69,11 +69,14 @@ export async function POST(request: Request) {
 
     const { fullName, workEmail, password } = validation.data;
     const email = workEmail.toLowerCase().trim();
+    const emailConfigured = emailService.isConfigured?.() ?? true;
 
     const genericSuccessResponse = {
-      message:
-        "If this email address is eligible, a verification link has been sent. Please check your email to verify your account before logging in.",
+      message: emailConfigured
+        ? "If this email address is eligible, a verification link has been sent. Please check your email to verify your account before logging in."
+        : "Registration received. Email service is not configured, so verification email delivery is currently disabled.",
       requiresVerification: true,
+      emailConfigured,
     };
 
     const existingUser = await prisma.user.findUnique({
@@ -89,9 +92,9 @@ export async function POST(request: Request) {
       // Equalize bcrypt work cost to avoid email-existence timing side-channel.
       await bcrypt.hash(password, 12);
 
-      // If existing user is still unverified, quietly re-issue verification email
-      // without exposing whether an account already existed.
-      if (!existingUser.emailVerified) {
+      // If existing user is still unverified and email delivery is enabled,
+      // quietly re-issue verification email without exposing account existence.
+      if (!existingUser.emailVerified && emailConfigured) {
         try {
           const emailRate = await checkAuthRateLimit(`reg-email:${email}`, 3, 60 * 60 * 1000);
           if (emailRate.allowed) {
@@ -160,22 +163,28 @@ export async function POST(request: Request) {
       });
     });
 
-    // Generate cryptographically secure verification token (valid for 24 hours).
-    try {
-      const tokenResult = await createToken(email, "email_verification", 24 * 60);
+    // Generate verification token and dispatch email only when email delivery is configured.
+    if (emailConfigured) {
+      try {
+        const tokenResult = await createToken(email, "email_verification", 24 * 60);
 
-      const emailRes = await emailService.sendVerificationEmail({
-        to: email,
-        name: fullName,
-        token: tokenResult.rawToken,
-        expiresAt: tokenResult.expiresAt,
-      });
+        const emailRes = await emailService.sendVerificationEmail({
+          to: email,
+          name: fullName,
+          token: tokenResult.rawToken,
+          expiresAt: tokenResult.expiresAt,
+        });
 
-      if (!emailRes.success) {
-        console.warn("[REGISTRATION] Verification email delivery failed:", emailRes.error);
+        if (!emailRes.success) {
+          console.warn("[REGISTRATION] Verification email delivery failed:", emailRes.error);
+        }
+      } catch (tokenErr) {
+        console.error("[REGISTRATION] Error generating verification token:", tokenErr);
       }
-    } catch (tokenErr) {
-      console.error("[REGISTRATION] Error generating verification token:", tokenErr);
+    } else {
+      console.info(
+        "[REGISTRATION] Account created with email delivery disabled (email service not configured).",
+      );
     }
 
     return NextResponse.json(genericSuccessResponse, { status: 201 });

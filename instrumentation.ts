@@ -1,4 +1,4 @@
-import { validateServerEnv } from "@/lib/env";
+import { isEmailConfigured, validateServerEnv } from "@/lib/env";
 
 export async function register() {
   if (
@@ -22,5 +22,15 @@ export async function register() {
     }
 
     console.warn(`[ATLAS ENV WARNING] ${details}`);
+  }
+
+  if (
+    process.env.NODE_ENV === "production" &&
+    process.env.CI !== "true" &&
+    !isEmailConfigured()
+  ) {
+    console.info(
+      "[ATLAS EMAIL] Email service not configured (RESEND_API_KEY/EMAIL_FROM absent or unverified); email delivery is safely disabled.",
+    );
   }
 }

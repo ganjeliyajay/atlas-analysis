@@ -34,10 +34,12 @@ export interface EmailResult {
   success: boolean;
   messageId?: string;
   error?: string;
+  code?: "EMAIL_NOT_CONFIGURED" | "EMAIL_DELIVERY_FAILED";
 }
 
 export interface EmailProvider {
   name: string;
+  isConfigured?(): boolean;
   sendInvitationEmail(params: SendInvitationEmailParams): Promise<EmailResult>;
   sendVerificationEmail(params: SendVerificationEmailParams): Promise<EmailResult>;
   sendPasswordResetEmail(params: SendPasswordResetEmailParams): Promise<EmailResult>;
@@ -203,8 +205,9 @@ export class ResendEmailProvider implements EmailProvider {
     if (isProductionEmailRuntime() && !isVerifiedSenderEmail(this.from)) {
       return {
         success: false,
+        code: "EMAIL_NOT_CONFIGURED",
         error:
-          "Email delivery unavailable: EMAIL_FROM must be configured with a verified sender domain in production (onboarding@resend.dev is not allowed).",
+          "Email service not configured: EMAIL_FROM must use a verified sender domain in production (onboarding@resend.dev is not allowed).",
       };
     }
 
@@ -227,6 +230,7 @@ export class ResendEmailProvider implements EmailProvider {
         const errorData = await response.json().catch(() => ({ message: response.statusText }));
         return {
           success: false,
+          code: "EMAIL_DELIVERY_FAILED",
           error: `Resend API error (${response.status}): ${JSON.stringify(errorData)}`,
         };
       }
@@ -239,6 +243,7 @@ export class ResendEmailProvider implements EmailProvider {
     } catch (err) {
       return {
         success: false,
+        code: "EMAIL_DELIVERY_FAILED",
         error: err instanceof Error ? err.message : "Unknown error sending via Resend",
       };
     }
@@ -246,22 +251,27 @@ export class ResendEmailProvider implements EmailProvider {
 }
 
 /**
- * Fail-closed provider used in production when RESEND_API_KEY is missing.
- * Prevents silent fake-success email delivery in production environments.
+ * Controlled disabled provider used in production when email delivery is not configured.
+ * Prevents crashing startup and returns clear non-configured results to email actions.
  */
 export class UnconfiguredProductionEmailProvider implements EmailProvider {
   readonly name = "unconfigured-production";
   private readonly reason: string;
 
   constructor(
-    reason = "Email delivery unavailable: RESEND_API_KEY is not configured in production.",
+    reason = "Email service not configured: RESEND_API_KEY is not configured in production.",
   ) {
     this.reason = reason;
+  }
+
+  isConfigured(): boolean {
+    return false;
   }
 
   private fail(): EmailResult {
     return {
       success: false,
+      code: "EMAIL_NOT_CONFIGURED",
       error: this.reason,
     };
   }
@@ -467,7 +477,7 @@ export function createEmailProvider(): EmailProvider {
   if (resendApiKey) {
     if (isProductionEmailRuntime() && !isVerifiedSenderEmail(process.env.EMAIL_FROM)) {
       return new UnconfiguredProductionEmailProvider(
-        "Email delivery unavailable: EMAIL_FROM must be configured with a verified sender domain in production (onboarding@resend.dev is not allowed).",
+        "Email service not configured: EMAIL_FROM must use a verified sender domain in production (onboarding@resend.dev is not allowed).",
       );
     }
     return new ResendEmailProvider(resendApiKey, process.env.EMAIL_FROM);
@@ -489,6 +499,9 @@ export function createEmailProvider(): EmailProvider {
 export const emailService: EmailProvider = {
   get name() {
     return createEmailProvider().name;
+  },
+  isConfigured() {
+    return !(createEmailProvider() instanceof UnconfiguredProductionEmailProvider);
   },
   sendInvitationEmail(params) {
     return createEmailProvider().sendInvitationEmail(params);

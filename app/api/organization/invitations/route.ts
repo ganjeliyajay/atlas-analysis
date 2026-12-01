@@ -201,7 +201,27 @@ export const POST = auth(async function POST(req) {
       }
     );
 
-    // Send invitation email
+    // Send invitation email when email delivery is configured
+    const emailConfigured = emailService.isConfigured?.() ?? true;
+    if (!emailConfigured) {
+      console.info("[INVITATION] Invitation created while email service is not configured.");
+      return NextResponse.json(
+        {
+          message: "Invitation created, but email was not sent because the email service is not configured.",
+          emailSent: false,
+          code: "EMAIL_NOT_CONFIGURED",
+          invitation: {
+            id: invitation.id,
+            email: invitation.email,
+            role: invitation.role,
+            status: invitation.status,
+            expiresAt: formatUtcNaiveTimestamp(invitation.expiresAt),
+          },
+        },
+        { status: 201 }
+      );
+    }
+
     const emailResult = await emailService.sendInvitationEmail({
       to: email,
       organizationName: org.name,
@@ -213,11 +233,30 @@ export const POST = auth(async function POST(req) {
 
     if (!emailResult.success) {
       console.warn("[INVITATION] Invitation created, but email delivery failed:", emailResult.error);
+      return NextResponse.json(
+        {
+          message:
+            emailResult.code === "EMAIL_NOT_CONFIGURED"
+              ? "Invitation created, but email was not sent because the email service is not configured."
+              : "Invitation created, but email delivery failed.",
+          emailSent: false,
+          ...(emailResult.code ? { code: emailResult.code } : {}),
+          invitation: {
+            id: invitation.id,
+            email: invitation.email,
+            role: invitation.role,
+            status: invitation.status,
+            expiresAt: formatUtcNaiveTimestamp(invitation.expiresAt),
+          },
+        },
+        { status: 201 }
+      );
     }
 
     return NextResponse.json(
       {
         message: "Invitation created and sent successfully",
+        emailSent: true,
         invitation: {
           id: invitation.id,
           email: invitation.email,

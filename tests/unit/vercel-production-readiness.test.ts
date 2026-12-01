@@ -2,20 +2,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getAppBaseUrl,
   getPgPoolMax,
+  isEmailConfigured,
   isProductionEmailRuntime,
   isVerifiedSenderEmail,
+  normalizeDatabaseUrl,
+  parsePostgresConnectionUrl,
   validateServerEnv,
 } from "@/lib/env";
 import {
   ResendEmailProvider,
   UnconfiguredProductionEmailProvider,
   createEmailProvider,
+  emailService,
 } from "@/lib/email";
+import { register as registerInstrumentation } from "@/instrumentation";
 import * as rollupsModule from "@/lib/analytics/rollups";
 import { GET as rollupsGet, POST as rollupsPost } from "@/app/api/cron/rollups/route";
 
 const TRACKED_ENV_KEYS = [
   "VITEST",
+  "CI",
+  "NEXT_RUNTIME",
+  "NEXT_PHASE",
   "VERCEL",
   "VERCEL_ENV",
   "VERCEL_URL",
@@ -128,10 +136,58 @@ describe("Vercel + Render production readiness", () => {
       delete process.env.DATABASE_URL_MIGRATION;
     }
 
-    it("accepts a clean Render + Vercel production configuration", () => {
+    it("accepts a clean Render + Vercel production configuration with email enabled", () => {
       setValidVercelProductionEnv();
       const res = validateServerEnv();
       expect(res).toEqual({ valid: true, missing: [], errors: [] });
+      expect(isEmailConfigured()).toBe(true);
+    });
+
+    it("accepts Render + Vercel production configuration without RESEND_API_KEY or EMAIL_FROM", async () => {
+      setValidVercelProductionEnv();
+      delete process.env.RESEND_API_KEY;
+      delete process.env.EMAIL_FROM;
+      delete process.env.CI;
+      process.env.NEXT_RUNTIME = "nodejs";
+      delete process.env.NEXT_PHASE;
+
+      const res = validateServerEnv();
+      expect(res).toEqual({ valid: true, missing: [], errors: [] });
+      expect(isEmailConfigured()).toBe(false);
+      await expect(registerInstrumentation()).resolves.toBeUndefined();
+    });
+
+    it("still strictly enforces DATABASE_URL_APP, DATABASE_URL_OPS, AUTH_SECRET, AUTH_URL, RATE_LIMIT_SECRET, and CRON_SECRET", () => {
+      setValidVercelProductionEnv();
+      delete process.env.RESEND_API_KEY;
+      delete process.env.EMAIL_FROM;
+
+      delete process.env.DATABASE_URL_APP;
+      expect(validateServerEnv().missing).toContain("DATABASE_URL_APP");
+
+      setValidVercelProductionEnv();
+      delete process.env.DATABASE_URL_OPS;
+      expect(validateServerEnv().missing).toContain("DATABASE_URL_OPS");
+
+      setValidVercelProductionEnv();
+      delete process.env.AUTH_SECRET;
+      delete process.env.NEXTAUTH_SECRET;
+      expect(validateServerEnv().missing).toContain("AUTH_SECRET");
+
+      setValidVercelProductionEnv();
+      delete process.env.RATE_LIMIT_SECRET;
+      expect(validateServerEnv().missing).toContain("RATE_LIMIT_SECRET");
+
+      setValidVercelProductionEnv();
+      delete process.env.CRON_SECRET;
+      expect(validateServerEnv().missing).toContain("CRON_SECRET");
+
+      setValidVercelProductionEnv();
+      delete process.env.AUTH_URL;
+      delete process.env.NEXTAUTH_URL;
+      delete process.env.VERCEL_URL;
+      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      expect(validateServerEnv().valid).toBe(false);
     });
 
     it("rejects DATABASE_URL_MIGRATION in Vercel production", () => {
@@ -153,29 +209,79 @@ describe("Vercel + Render production readiness", () => {
     });
 
     it("rejects insecure sslmode in Vercel", () => {
-      setValidVercelProductionEnv();
-      process.env.DATABASE_URL_APP =
-        "postgresql://atlas_app:secret@dpg-123.oregon-postgres.render.com/atlas_prod?sslmode=disable";
-      const res = validateServerEnv();
-      expect(res.valid).toBe(false);
-      expect(res.errors.some((e) => e.includes("sslmode"))).toBe(true);
+      for (const badMode of ["disable", "no-verify", "allow"]) {
+        setValidVercelProductionEnv();
+        process.env.DATABASE_URL_APP =
+          `postgresql://atlas_app:secret@dpg-123.oregon-postgres.render.com/atlas_prod?sslmode=${badMode}`;
+        const res = validateServerEnv();
+        expect(res.valid).toBe(false);
+        expect(res.errors.some((e) => e.includes("sslmode"))).toBe(true);
+      }
     });
 
-    it("requires verified EMAIL_FROM and rejects onboarding@resend.dev in production", () => {
+    it("accepts valid Render PostgreSQL URLs, SSL params, quoted env pastes, and special password characters", () => {
+      const validUrls = [
+        "postgresql://atlas_app:simplePass123@dpg-123.oregon-postgres.render.com/atlas_prod",
+        "postgres://atlas_app:simplePass123@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full",
+        "postgresql://atlas_app:p%2F%2B%3D%40ss@dpg-123.oregon-postgres.render.com:6432/atlas_prod?sslmode=require&pgbouncer=true",
+        '"postgresql://atlas_app:quotedPass@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full"',
+        "'postgres://atlas_app:singleQuoted@dpg-123.oregon-postgres.render.com/atlas_prod?ssl=true'",
+        "postgresql://atlas_app:ab/cd+e=1@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full",
+        "postgresql://atlas_app:p#ss?w[r]d%xx@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=require",
+        "postgresql://atlas_app:p@ss/123@dpg-123.oregon-postgres.render.com/atlas_prod?sslmode=verify-full&application_name=app@prod",
+      ];
+
+      for (const candidate of validUrls) {
+        const parsed = parsePostgresConnectionUrl(candidate);
+        expect(parsed).not.toBeNull();
+        expect(parsed?.username).toBe("atlas_app");
+        expect(parsed?.hostname).toBe("dpg-123.oregon-postgres.render.com");
+        expect(parsed?.database).toBe("atlas_prod");
+
+        const normalized = normalizeDatabaseUrl(candidate);
+        expect(() => new URL(normalized)).not.toThrow();
+
+        setValidVercelProductionEnv();
+        process.env.DATABASE_URL_APP = candidate;
+        process.env.DATABASE_URL_OPS =
+          "postgresql://atlas_ops:op/pw#2@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full";
+        expect(validateServerEnv()).toEqual({ valid: true, missing: [], errors: [] });
+      }
+    });
+
+    it("rejects missing, empty-quoted, wrong-protocol, and malformed PostgreSQL URLs", () => {
+      setValidVercelProductionEnv();
+      process.env.DATABASE_URL_APP = '""';
+      const emptyQuoted = validateServerEnv();
+      expect(emptyQuoted.valid).toBe(false);
+      expect(emptyQuoted.missing).toContain("DATABASE_URL_APP");
+
+      const malformedUrls = [
+        "not-a-url",
+        "https://atlas_app:pass@dpg-123.oregon-postgres.render.com/atlas_prod",
+        "mysql://atlas_app:pass@dpg-123.oregon-postgres.render.com:3306/atlas_prod",
+        "postgresql://",
+        "postgresql://atlas_app:pass@",
+        "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432/",
+        "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:99999/atlas_prod",
+      ];
+
+      for (const badUrl of malformedUrls) {
+        expect(parsePostgresConnectionUrl(badUrl)).toBeNull();
+
+        setValidVercelProductionEnv();
+        process.env.DATABASE_URL_APP = badUrl;
+        const res = validateServerEnv();
+        expect(res.valid).toBe(false);
+        expect(res.errors).toContain("DATABASE_URL_APP must be a valid PostgreSQL connection URL.");
+      }
+    });
+
+    it("disables production email delivery safely without crashing when EMAIL_FROM is unverified or RESEND_API_KEY is missing", async () => {
       expect(isVerifiedSenderEmail("onboarding@resend.dev")).toBe(false);
       expect(isVerifiedSenderEmail("ATLAS <onboarding@resend.dev>")).toBe(false);
       expect(isVerifiedSenderEmail("ATLAS <noreply@atlas.example.com>")).toBe(true);
 
-      setValidVercelProductionEnv();
-      process.env.EMAIL_FROM = "ATLAS <onboarding@resend.dev>";
-      const res = validateServerEnv();
-      expect(res.valid).toBe(false);
-      expect(res.errors.some((e) => e.includes("EMAIL_FROM"))).toBe(true);
-    });
-  });
-
-  describe("production and preview email fail-closed behavior", () => {
-    it("fails closed in production when EMAIL_FROM is unverified or RESEND_API_KEY is missing", async () => {
       delete process.env.VITEST;
       vi.stubEnv("NODE_ENV", "production");
       process.env.VERCEL_ENV = "production";
@@ -185,6 +291,27 @@ describe("Vercel + Render production readiness", () => {
 
       expect(isProductionEmailRuntime()).toBe(true);
 
+      // Missing RESEND_API_KEY & EMAIL_FROM: disabled with EMAIL_NOT_CONFIGURED
+      delete process.env.RESEND_API_KEY;
+      delete process.env.EMAIL_FROM;
+      expect(isEmailConfigured()).toBe(false);
+      expect(emailService.isConfigured?.()).toBe(false);
+      const disabledProvider = createEmailProvider();
+      expect(disabledProvider).toBeInstanceOf(UnconfiguredProductionEmailProvider);
+      await expect(
+        emailService.sendVerificationEmail({
+          to: "user@example.com",
+          name: "Test User",
+          token: "verify-token-123",
+          expiresAt: new Date("2026-12-02T00:00:00.000Z"),
+        }),
+      ).resolves.toMatchObject({
+        success: false,
+        code: "EMAIL_NOT_CONFIGURED",
+        error: expect.stringMatching(/email service not configured/i),
+      });
+
+      // Unverified EMAIL_FROM with RESEND_API_KEY still disabled cleanly without falling back to onboarding@resend.dev
       process.env.RESEND_API_KEY = "re_live_example_key";
       process.env.EMAIL_FROM = "onboarding@resend.dev";
       const providerMissingVerifiedSender = createEmailProvider();
@@ -200,10 +327,16 @@ describe("Vercel + Render production readiness", () => {
         expiresAt: new Date("2026-12-02T00:00:00.000Z"),
       });
       expect(resendResult.success).toBe(false);
+      expect(resendResult.code).toBe("EMAIL_NOT_CONFIGURED");
       expect(resendResult.error).toContain("EMAIL_FROM");
 
-      delete process.env.RESEND_API_KEY;
+      // Valid RESEND_API_KEY + verified EMAIL_FROM enables Resend
       process.env.EMAIL_FROM = "ATLAS <noreply@atlas.example.com>";
+      expect(isEmailConfigured()).toBe(true);
+      expect(emailService.isConfigured?.()).toBe(true);
+      expect(createEmailProvider()).toBeInstanceOf(ResendEmailProvider);
+
+      delete process.env.RESEND_API_KEY;
       const providerMissingKey = createEmailProvider();
       expect(providerMissingKey).toBeInstanceOf(UnconfiguredProductionEmailProvider);
     });

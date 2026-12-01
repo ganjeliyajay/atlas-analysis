@@ -39,6 +39,15 @@ export function isProductionEmailRuntime(): boolean {
   );
 }
 
+export function isEmailConfigured(): boolean {
+  const resendApiKey = readTrimmedEnv("RESEND_API_KEY");
+  if (!resendApiKey) return false;
+  if (isProductionEmailRuntime()) {
+    return isVerifiedSenderEmail(readTrimmedEnv("EMAIL_FROM"));
+  }
+  return true;
+}
+
 export function getPgPoolMax(): number | undefined {
   const parsed = Number.parseInt(readTrimmedEnv("ATLAS_PG_POOL_MAX") ?? "", 10);
   if (Number.isFinite(parsed) && parsed > 0) {
@@ -128,36 +137,152 @@ export function getAppBaseUrl(): string {
   return "http://localhost:3000";
 }
 
+const POSTGRES_PROTOCOLS = new Set(["postgres:", "postgresql:"]);
+
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export interface ParsedPostgresUrl {
+  url: string;
+  username: string;
+  hostname: string;
+  database: string;
+  sslmode?: string;
+}
+
+/**
+ * Parses and normalizes PostgreSQL connection URLs (`postgres://` or `postgresql://`),
+ * safely handling wrapping quotes from `.env` copy-paste and unencoded special
+ * password characters (e.g. `/`, `#`, `?`, `%`, `@`, `[`, `]`) without weakening
+ * host/database validation or logging credentials.
+ */
+export function parsePostgresConnectionUrl(rawUrl: string): ParsedPostgresUrl | null {
+  const cleaned = stripOuterQuotes(rawUrl);
+  if (!cleaned) return null;
+
+  const schemeMatch = cleaned.match(/^(postgres(?:ql)?):\/\/(.*)$/i);
+  if (!schemeMatch) return null;
+
+  const scheme = schemeMatch[1]!.toLowerCase();
+  const rest = schemeMatch[2] ?? "";
+  if (!rest) return null;
+
+  const buildFromParsed = (parsed: URL): ParsedPostgresUrl | null => {
+    if (!POSTGRES_PROTOCOLS.has(parsed.protocol)) return null;
+    if (parsed.hash) return null;
+    if (parsed.pathname.includes("@") || parsed.pathname.indexOf("/", 1) !== -1) {
+      return null;
+    }
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (!hostname) return null;
+    const database = safeDecodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+    if (!database) return null;
+
+    let username: string;
+    try {
+      username = decodeURIComponent(parsed.username);
+      decodeURIComponent(parsed.password);
+    } catch {
+      return null;
+    }
+
+    const sslmode = parsed.searchParams.get("sslmode")?.trim().toLowerCase() || undefined;
+    return {
+      url: parsed.toString(),
+      username,
+      hostname,
+      database,
+      sslmode,
+    };
+  };
+
+  try {
+    const direct = new URL(`${scheme}://${rest}`);
+    const built = buildFromParsed(direct);
+    if (built) return built;
+  } catch {
+    // Fall through to PostgreSQL authority normalization when userinfo contains
+    // unencoded special characters such as '/', '#', '?', '%', or spaces.
+  }
+
+  for (let idx = rest.lastIndexOf("@"); idx !== -1; idx = rest.lastIndexOf("@", idx - 1)) {
+    const userinfo = rest.slice(0, idx);
+    const target = rest.slice(idx + 1);
+    if (!userinfo || !target) continue;
+
+    const targetMatch = target.match(
+      /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/[^\s?#=]+)(\?[^\s#]*)?$/,
+    );
+    if (!targetMatch) continue;
+
+    const colonIndex = userinfo.indexOf(":");
+    const rawUser = colonIndex === -1 ? userinfo : userinfo.slice(0, colonIndex);
+    const rawPass = colonIndex === -1 ? undefined : userinfo.slice(colonIndex + 1);
+    if (!rawUser) continue;
+
+    const encodedUser = encodeURIComponent(safeDecodeURIComponent(rawUser));
+    const encodedAuth =
+      rawPass !== undefined
+        ? `${encodedUser}:${encodeURIComponent(safeDecodeURIComponent(rawPass))}`
+        : encodedUser;
+
+    try {
+      const rebuilt = new URL(`${scheme}://${encodedAuth}@${target}`);
+      const built = buildFromParsed(rebuilt);
+      if (built) return built;
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
+export function normalizeDatabaseUrl(rawUrl: string): string {
+  return parsePostgresConnectionUrl(rawUrl)?.url ?? stripOuterQuotes(rawUrl);
+}
+
 function validateDatabaseUrlSecurity(
   name: string,
   rawUrl: string | undefined,
   errors: string[],
-): { username: string; url: string } | null {
+): ParsedPostgresUrl | null {
   if (!rawUrl) return null;
 
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
+  const parsed = parsePostgresConnectionUrl(rawUrl);
+  if (!parsed) {
     errors.push(`${name} must be a valid PostgreSQL connection URL.`);
     return null;
   }
 
-  const sslmode = parsed.searchParams.get("sslmode")?.trim().toLowerCase();
   if (
     process.env.VERCEL_ENV &&
-    sslmode &&
-    INSECURE_SSL_MODES.has(sslmode)
+    parsed.sslmode &&
+    INSECURE_SSL_MODES.has(parsed.sslmode)
   ) {
     errors.push(
-      `${name} must not disable TLS verification (sslmode=${sslmode}) in Vercel.`,
+      `${name} must not disable TLS verification (sslmode=${parsed.sslmode}) in Vercel.`,
     );
   }
 
-  return {
-    username: decodeURIComponent(parsed.username),
-    url: parsed.toString(),
-  };
+  return parsed;
 }
 
 export interface EnvValidationResult {
@@ -170,8 +295,10 @@ export function validateServerEnv(): EnvValidationResult {
   const missing: string[] = [];
   const errors: string[] = [];
 
-  const rawAppUrl = readTrimmedEnv("DATABASE_URL_APP");
-  const rawOpsUrl = readTrimmedEnv("DATABASE_URL_OPS");
+  const rawAppEnv = readTrimmedEnv("DATABASE_URL_APP");
+  const rawOpsEnv = readTrimmedEnv("DATABASE_URL_OPS");
+  const rawAppUrl = rawAppEnv ? stripOuterQuotes(rawAppEnv) : undefined;
+  const rawOpsUrl = rawOpsEnv ? stripOuterQuotes(rawOpsEnv) : undefined;
   const rawMigrationUrl = readTrimmedEnv("DATABASE_URL_MIGRATION");
 
   if (!rawAppUrl) {
@@ -218,20 +345,6 @@ export function validateServerEnv(): EnvValidationResult {
   }
 
   if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
-    if (process.env.VERCEL_ENV === "production") {
-      if (!readTrimmedEnv("RESEND_API_KEY")) {
-        missing.push("RESEND_API_KEY");
-      }
-      const emailFrom = readTrimmedEnv("EMAIL_FROM");
-      if (!emailFrom) {
-        missing.push("EMAIL_FROM");
-      } else if (!isVerifiedSenderEmail(emailFrom)) {
-        errors.push(
-          "EMAIL_FROM must use a verified sender domain in production (onboarding@resend.dev is not allowed).",
-        );
-      }
-    }
-
     try {
       getAppBaseUrl();
     } catch (err) {

@@ -1,7 +1,7 @@
 
 import { PrismaClient } from "./generated/prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { getPgPoolMax } from "@/lib/env";
+import { getPgPoolMax, normalizeDatabaseUrl } from "@/lib/env";
 
 const globalForOpsPrisma = globalThis as unknown as {
   opsPrisma?: PrismaClient;
@@ -21,14 +21,15 @@ export function getOpsPrismaClient(): PrismaClient {
 
   // Strict OPS credential isolation: MUST only use DATABASE_URL_OPS.
   // Never fallback to DATABASE_URL_MIGRATION or generic DATABASE_URL.
-  const connectionString = process.env.DATABASE_URL_OPS?.trim();
+  const rawConnectionString = process.env.DATABASE_URL_OPS?.trim();
 
-  if (!connectionString) {
+  if (!rawConnectionString) {
     throw new Error(
       "DATABASE_URL_OPS is required. Configure the dedicated least-privilege atlas_ops database role.",
     );
   }
 
+  const connectionString = normalizeDatabaseUrl(rawConnectionString);
   const maxPool = getPgPoolMax();
   const adapter = new PrismaPg({
     connectionString,

@@ -23,8 +23,8 @@ The application container must receive **only** least-privileged application cre
 | `AUTH_URL` | Canonical origin for auth callbacks and email links (`NEXTAUTH_URL` is a fallback alias; omit both on Vercel Preview) | **YES** | `https://analytics.yourdomain.com` (must not be localhost in production; if `NEXTAUTH_URL` is also set, origins must match) |
 | `RATE_LIMIT_SECRET` | HMAC-SHA-256 key for distributed auth rate limits | **YES** | 32+ bytes high-entropy random string (`openssl rand -hex 32`) |
 | `CRON_SECRET` | Secret token for rollup cron & health metrics endpoints | **YES** | 32+ bytes high-entropy random string (`openssl rand -hex 32`) |
-| `RESEND_API_KEY` | Resend API key for transactional verification/reset/invite emails | **YES** | `re_...` |
-| `EMAIL_FROM` | Verified sender address for transactional emails | **YES** | `ATLAS Analytics <noreply@yourdomain.com>` |
+| `RESEND_API_KEY` | Resend API key for transactional verification/reset/invite emails (leave unset to disable email delivery cleanly) | OPTIONAL | Leave unset if email is disabled, or set a valid Resend key |
+| `EMAIL_FROM` | Verified sender address for transactional emails (required only when `RESEND_API_KEY` is configured) | OPTIONAL | `ATLAS Analytics <noreply@yourdomain.com>` (`onboarding@resend.dev` is disallowed in production) |
 | `SENTRY_DSN` | Sentry performance & exception tracking | OPTIONAL | `https://<key>@o<org>.ingest.sentry.io/<project>` |
 | `LOG_LEVEL` | Production log verbosity | OPTIONAL | `info` or `warn` |
 

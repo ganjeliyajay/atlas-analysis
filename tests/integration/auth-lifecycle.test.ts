@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Client } from "pg";
@@ -8,6 +8,8 @@ import { createToken, hashToken } from "@/lib/tokens";
 import { POST as registerPOST } from "@/app/api/register/route";
 import { POST as verifyEmailPOST } from "@/app/api/auth/verify-email/route";
 import { POST as resetPasswordPOST } from "@/app/api/auth/reset-password/route";
+import { POST as forgotPasswordPOST } from "@/app/api/auth/forgot-password/route";
+import { POST as resendVerificationPOST } from "@/app/api/auth/resend-verification/route";
 
 describe("Authentication & Account Security Lifecycle Integration Tests", () => {
   const ts = Date.now();
@@ -285,5 +287,99 @@ describe("Authentication & Account Security Lifecycle Integration Tests", () => 
       rlErr = err as Error & { code?: string };
     }
     expect(rlErr?.code).toBe("42501");
+  });
+
+  it("allows registration while safely disabling email-only endpoints in production without Resend", async () => {
+    const email = `no-email-${ts}@atlas.test`;
+    createdUserEmails.push(email);
+
+    const origVitest = process.env.VITEST;
+    const origVercelEnv = process.env.VERCEL_ENV;
+    const origResend = process.env.RESEND_API_KEY;
+    const origFrom = process.env.EMAIL_FROM;
+    const origOutbox = process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH;
+
+    try {
+      delete process.env.VITEST;
+      vi.stubEnv("NODE_ENV", "production");
+      process.env.VERCEL_ENV = "production";
+      delete process.env.RESEND_API_KEY;
+      delete process.env.EMAIL_FROM;
+      delete process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH;
+
+      // 1. Registration still creates user + org without throwing or auto-verifying
+      const regRes = await registerPOST(
+        new Request("http://localhost:3000/api/register", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": `10.10.9.${ts % 200}`,
+          },
+          body: JSON.stringify({
+            fullName: "No Email User",
+            workEmail: email,
+            password: "StrongPassword123",
+          }),
+        }),
+      );
+      expect(regRes.status).toBe(201);
+      const regBody = await regRes.json();
+      expect(regBody.requiresVerification).toBe(true);
+      expect(regBody.emailConfigured).toBe(false);
+
+      const created = await testFixturePrisma.user.findUnique({
+        where: { email },
+        include: { memberships: true },
+      });
+      expect(created).not.toBeNull();
+      expect(created!.emailVerified).toBeNull();
+      expect(created!.memberships).toHaveLength(1);
+      createdOrgIds.push(created!.memberships[0]!.organizationId);
+
+      // 2. Email-dependent actions return controlled 503 EMAIL_NOT_CONFIGURED
+      const forgotRes = await forgotPasswordPOST(
+        new Request("http://localhost:3000/api/auth/forgot-password", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": `10.10.10.${ts % 200}`,
+          },
+          body: JSON.stringify({ email }),
+        }),
+      );
+      expect(forgotRes.status).toBe(503);
+      await expect(forgotRes.json()).resolves.toMatchObject({
+        code: "EMAIL_NOT_CONFIGURED",
+        error: "Email service not configured",
+      });
+
+      const resendRes = await resendVerificationPOST(
+        new Request("http://localhost:3000/api/auth/resend-verification", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": `10.10.11.${ts % 200}`,
+          },
+          body: JSON.stringify({ email }),
+        }),
+      );
+      expect(resendRes.status).toBe(503);
+      await expect(resendRes.json()).resolves.toMatchObject({
+        code: "EMAIL_NOT_CONFIGURED",
+        error: "Email service not configured",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      if (origVitest === undefined) delete process.env.VITEST;
+      else process.env.VITEST = origVitest;
+      if (origVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = origVercelEnv;
+      if (origResend === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = origResend;
+      if (origFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = origFrom;
+      if (origOutbox === undefined) delete process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH;
+      else process.env.ATLAS_TEST_EMAIL_OUTBOX_PATH = origOutbox;
+    }
   });
 });
