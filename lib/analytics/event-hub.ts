@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import pg from "pg";
+import { normalizeDatabaseUrl } from "@/lib/env";
 
 export type LiveEventPayload = {
   id: string;
@@ -54,12 +55,15 @@ export class LiveEventHub {
       return;
     }
 
-    let listenerConnStr = connStr;
+    let listenerConnStr = normalizeDatabaseUrl(connStr);
     if (!customDatabaseUrl && !process.env.DATABASE_URL_LIVE_EVENTS?.trim()) {
       try {
-        const parsed = new URL(connStr);
-        // PgBouncer transaction poolers (e.g. Render port 6432) do not support session LISTEN/NOTIFY.
-        if (parsed.port === "6432") {
+        const parsed = new URL(listenerConnStr);
+        // PgBouncer transaction poolers (e.g. Render port 6432 or ?pgbouncer=true) do not support session LISTEN/NOTIFY.
+        if (
+          parsed.port === "6432" ||
+          parsed.searchParams.get("pgbouncer")?.toLowerCase() === "true"
+        ) {
           return;
         }
         listenerConnStr = parsed.toString();

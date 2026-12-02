@@ -13,6 +13,8 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [emailConfigured, setEmailConfigured] = useState(true);
+  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
 
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -66,7 +68,13 @@ export default function RegisterPage() {
       }
 
       // Do NOT automatically authenticate unverified user.
-      // Display verification instructions.
+      // Display verification instructions matching email configuration status.
+      setEmailConfigured(data.emailConfigured !== false);
+      setConfirmationMessage(
+        typeof data.message === 'string' && data.message.trim()
+          ? data.message
+          : null,
+      );
       setRegisteredEmail(workEmail.trim().toLowerCase());
     } catch (error) {
       console.error("Registration error:", error);
@@ -108,27 +116,61 @@ export default function RegisterPage() {
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400">
                 <CheckCircle2 className="h-6 w-6" />
               </div>
-              <h3 className="text-base font-semibold text-white">Check your email</h3>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                We have sent a verification link to <span className="font-semibold text-white">{registeredEmail}</span>.
-                Please verify your email address to activate your workspace.
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Didn&apos;t receive the email? Check your spam folder or request a new link.
-              </p>
-              <div className="pt-4 space-y-2">
-                <Link href="/login">
-                  <Button className="w-full justify-center py-2.5 text-xs font-semibold">
-                    Return to Login
-                  </Button>
-                </Link>
-                <Link
-                  href={`/resend-verification?email=${encodeURIComponent(registeredEmail)}`}
-                  className="block text-xs text-indigo-400 hover:text-indigo-300 pt-1"
-                >
-                  Resend verification email
-                </Link>
-              </div>
+              {emailConfigured ? (
+                <>
+                  <h3 className="text-base font-semibold text-white">Check your email</h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {confirmationMessage ? (
+                      <>
+                        {confirmationMessage}{' '}
+                        <span className="block mt-1.5 font-semibold text-white">
+                          {registeredEmail}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        We have sent a verification link to{' '}
+                        <span className="font-semibold text-white">{registeredEmail}</span>.
+                        Please verify your email address to activate your workspace.
+                      </>
+                    )}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Didn&apos;t receive the email? Check your spam folder or request a new link.
+                  </p>
+                  <div className="pt-4 space-y-2">
+                    <Link href="/login">
+                      <Button className="w-full justify-center py-2.5 text-xs font-semibold">
+                        Return to Login
+                      </Button>
+                    </Link>
+                    <Link
+                      href={`/resend-verification?email=${encodeURIComponent(registeredEmail)}`}
+                      className="block text-xs text-indigo-400 hover:text-indigo-300 pt-1"
+                    >
+                      Resend verification email
+                    </Link>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-base font-semibold text-white">Account &amp; Workspace Created</h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {confirmationMessage ||
+                      'Registration received. Email service is not configured, so verification email delivery is currently disabled.'}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Account <span className="font-semibold text-slate-200">{registeredEmail}</span> has been registered. Email verification will remain pending until outbound email is configured.
+                  </p>
+                  <div className="pt-4">
+                    <Link href="/login">
+                      <Button className="w-full justify-center py-2.5 text-xs font-semibold">
+                        Return to Login
+                      </Button>
+                    </Link>
+                  </div>
+                </>
+              )}
             </div>
           ) : (
             <>

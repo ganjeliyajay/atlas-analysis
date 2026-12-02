@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import {
   Copy,
   Check,
@@ -27,6 +27,11 @@ export default function InstallationPage() {
   const [testResponsePayload, setTestResponsePayload] = useState<string | null>(null);
   const [apiKeyPrefix, setApiKeyPrefix] = useState<string | null>(null);
   const [apiKey, setApiKey] = useState('');
+  const ingestOrigin = useSyncExternalStore(
+    () => () => {},
+    () => window.location.origin,
+    () => 'https://your-atlas-domain.example',
+  );
 
   useEffect(() => {
     fetch('/api/keys')
@@ -58,7 +63,7 @@ export default function RootLayout({
           options={{
             trackPageviews: true,
             trackWebVitals: true,
-            apiHost: 'https://ingest.atlasanalytics.io'
+            apiHost: '${ingestOrigin}'
           }}
         >
           {children}
@@ -74,22 +79,30 @@ initAtlas({
   apiKey: '${activeApiKey}',
   options: {
     trackPageviews: true,
+    apiHost: '${ingestOrigin}',
     batchSize: 50,
     flushInterval: 2000
   }
 });`,
-    javascript: `<!-- Add to <head> -->
-<script
-  src="https://cdn.atlasanalytics.io/v1/atlas.min.js"
-  data-api-key="${activeApiKey}"
-  data-track-views="true"
-  defer
-></script>`,
+    javascript: `<!-- Send browser events directly to your ATLAS ingestion endpoint -->
+<script>
+  fetch('${ingestOrigin}/api/v1/events', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ${activeApiKey}'
+    },
+    body: JSON.stringify({
+      eventName: 'page_viewed',
+      pageUrl: window.location.pathname
+    })
+  });
+</script>`,
     nodejs: `import { AtlasClient } from '@atlas/analytics-node';
 
 const atlas = new AtlasClient({
   apiKey: '${activeApiKey}',
-  host: 'https://ingest.atlasanalytics.io'
+  host: '${ingestOrigin}'
 });
 
 await atlas.track({
@@ -100,7 +113,7 @@ await atlas.track({
     arr: 12000
   }
 });`,
-    rest: `curl -X POST https://ingest.atlasanalytics.io/api/v1/events \\
+    rest: `curl -X POST ${ingestOrigin}/api/v1/events \\
   -H "Authorization: Bearer ${activeApiKey}" \\
   -H "Content-Type: application/json" \\
   -d '{

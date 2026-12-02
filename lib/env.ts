@@ -175,7 +175,7 @@ export interface ParsedPostgresUrl {
  */
 export function parsePostgresConnectionUrl(rawUrl: string): ParsedPostgresUrl | null {
   const cleaned = stripOuterQuotes(rawUrl);
-  if (!cleaned) return null;
+  if (!cleaned || /[\s\r\n\u200B-\u200D\uFEFF]/.test(cleaned)) return null;
 
   const schemeMatch = cleaned.match(/^(postgres(?:ql)?):\/\/(.*)$/i);
   if (!schemeMatch) return null;
@@ -219,7 +219,7 @@ export function parsePostgresConnectionUrl(rawUrl: string): ParsedPostgresUrl | 
     if (built) return built;
   } catch {
     // Fall through to PostgreSQL authority normalization when userinfo contains
-    // unencoded special characters such as '/', '#', '?', '%', or spaces.
+    // unencoded special characters such as '/', '#', '?', '%', or '@'.
   }
 
   for (let idx = rest.lastIndexOf("@"); idx !== -1; idx = rest.lastIndexOf("@", idx - 1)) {
@@ -228,7 +228,7 @@ export function parsePostgresConnectionUrl(rawUrl: string): ParsedPostgresUrl | 
     if (!userinfo || !target) continue;
 
     const targetMatch = target.match(
-      /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?(\/[^\s?#=]+)(\?[^\s#]*)?$/,
+      /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5})?)?(\/[^\s?#=]+)(\?[^\s#]*)?$/,
     );
     if (!targetMatch) continue;
 
@@ -259,207 +259,68 @@ export function normalizeDatabaseUrl(rawUrl: string): string {
   return parsePostgresConnectionUrl(rawUrl)?.url ?? stripOuterQuotes(rawUrl);
 }
 
-const KNOWN_SSL_MODES = new Set([
-  "disable",
-  "allow",
-  "prefer",
-  "require",
-  "verify-ca",
-  "verify-full",
-  "no-verify",
-]);
-
-export interface PostgresUrlDiagnostic {
-  exists: boolean;
-  length: number;
-  hasSurroundingQuotes: boolean;
-  hasSurroundingWhitespace: boolean;
-  hasInnerWhitespaceOrNewline: boolean;
-  hasEnvAssignmentPrefix: boolean;
-  protocol: "postgresql:" | "postgres:" | "non-postgres" | "none";
-  postgresProtocolValid: boolean;
-  hostnameDetected: boolean;
-  databasePathDetected: boolean;
-  sslMode: string | null;
-  sslModeDetected: boolean;
-  sslModeValid: boolean;
-  accepted: boolean;
-  failureReason: string;
-}
-
-export interface ServerDatabaseEnvDiagnostic {
-  runtime: {
-    nodeEnv: string;
-    vercelEnv: string;
-  };
-  DATABASE_URL_APP: PostgresUrlDiagnostic;
-  DATABASE_URL_OPS: PostgresUrlDiagnostic;
-  distinctUsernames: boolean | null;
-}
-
 /**
- * Inspects a PostgreSQL connection string and returns strictly sanitized
- * structural metadata without ever exposing usernames, passwords, hostnames,
- * database names, query strings, or full URLs.
+ * Classifies PostgreSQL connection URL parse failures using strictly fixed,
+ * non-sensitive structural reason strings (never exposing URL substrings).
  */
-export function diagnosePostgresConnectionUrl(
-  rawValue: string | undefined,
-): PostgresUrlDiagnostic {
-  if (typeof rawValue !== "string" || rawValue.length === 0) {
-    return {
-      exists: false,
-      length: 0,
-      hasSurroundingQuotes: false,
-      hasSurroundingWhitespace: false,
-      hasInnerWhitespaceOrNewline: false,
-      hasEnvAssignmentPrefix: false,
-      protocol: "none",
-      postgresProtocolValid: false,
-      hostnameDetected: false,
-      databasePathDetected: false,
-      sslMode: null,
-      sslModeDetected: false,
-      sslModeValid: false,
-      accepted: false,
-      failureReason: "MISSING_OR_EMPTY",
-    };
+function describeDatabaseUrlFailure(rawUrl: string): string {
+  const unquoted = stripOuterQuotes(rawUrl);
+  if (!unquoted) {
+    return "empty value after trimming quotes";
   }
-
-  const hasSurroundingWhitespace = rawValue !== rawValue.trim();
-  const trimmed = rawValue.trim();
-  const hasSurroundingQuotes =
-    trimmed.startsWith('"') ||
-    trimmed.endsWith('"') ||
-    trimmed.startsWith("'") ||
-    trimmed.endsWith("'");
-
-  const unquoted = stripOuterQuotes(rawValue);
-  const hasInnerWhitespaceOrNewline = /[\s\r\n]/.test(unquoted);
-  const hasEnvAssignmentPrefix = /^[a-zA-Z_][a-zA-Z0-9_]*=/.test(unquoted);
-  const hasEscapedOrSmartQuotes =
-    /^(\\"|\\'|“|”|‘|’|`)|(\\"|\\'|“|”|‘|’|`)$/.test(unquoted);
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*=/.test(unquoted)) {
+    return "prefixed with ENV_NAME=";
+  }
+  if (/^(\\"|\\'|[\u201C\u201D\u2018\u2019`])|(\\"|\\'|[\u201C\u201D\u2018\u2019`])$/.test(unquoted)) {
+    return "wrapped in smart or escaped quotes";
+  }
+  if (/[\s\r\n\u200B-\u200D\uFEFF]/.test(unquoted)) {
+    return "contains whitespace, newline, or invisible character";
+  }
 
   const schemeMatch = unquoted.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
-  const rawScheme = schemeMatch ? `${schemeMatch[1]!.toLowerCase()}:` : null;
-  const protocol: PostgresUrlDiagnostic["protocol"] = !rawScheme
-    ? "none"
-    : rawScheme === "postgresql:" || rawScheme === "postgres:"
-      ? rawScheme
-      : "non-postgres";
-  const postgresProtocolValid =
-    protocol === "postgresql:" || protocol === "postgres:";
-
-  const parsed = parsePostgresConnectionUrl(rawValue);
-
-  let sslMode: string | null = parsed?.sslmode ?? null;
-  if (!sslMode) {
-    const queryIndex = unquoted.lastIndexOf("?");
-    if (queryIndex !== -1) {
-      const sslMatch = unquoted
-        .slice(queryIndex)
-        .match(/(?:^|[?&])sslmode=([a-zA-Z-]{1,20})(?:[&#\s]|$)/i);
-      const candidate = sslMatch?.[1]?.toLowerCase();
-      if (candidate && KNOWN_SSL_MODES.has(candidate)) {
-        sslMode = candidate;
-      }
-    }
-  } else if (!KNOWN_SSL_MODES.has(sslMode)) {
-    sslMode = null;
+  if (!schemeMatch) {
+    return "missing postgres:// or postgresql:// scheme";
   }
 
-  const sslModeDetected = Boolean(sslMode);
-  const sslModeValid = !sslMode || !INSECURE_SSL_MODES.has(sslMode);
-
-  let hostnameDetected = Boolean(parsed?.hostname);
-  let databasePathDetected = Boolean(parsed?.database);
-
-  if (!parsed && postgresProtocolValid) {
-    const rest = unquoted.replace(/^(postgres(?:ql)?):\/\//i, "");
-    const atIndex = rest.lastIndexOf("@");
-    if (atIndex > 0) {
-      const target = rest.slice(atIndex + 1);
-      const hostPart = target.split(/[/?#]/)[0]?.split(":")[0] ?? "";
-      hostnameDetected = hostPart.trim().length > 0;
-      const pathPart = target.slice(target.indexOf("/")).split(/[?#]/)[0] ?? "";
-      databasePathDetected =
-        target.includes("/") && pathPart.replace(/^\/+|\/+$/g, "").length > 0;
-    }
+  const scheme = schemeMatch[1]!.toLowerCase();
+  if (scheme !== "postgres" && scheme !== "postgresql") {
+    return "unsupported URL protocol";
   }
 
-  let failureReason = "NONE";
-  if (!parsed) {
-    if (!unquoted) {
-      failureReason = "EMPTY_AFTER_UNQUOTE";
-    } else if (hasEnvAssignmentPrefix) {
-      failureReason = "PREFIXED_WITH_ENV_ASSIGNMENT";
-    } else if (hasEscapedOrSmartQuotes) {
-      failureReason = "WRAPPED_IN_ESCAPED_OR_SMART_QUOTES";
-    } else if (!rawScheme) {
-      failureReason = "MISSING_POSTGRES_SCHEME";
-    } else if (!postgresProtocolValid) {
-      failureReason = "UNSUPPORTED_PROTOCOL";
-    } else {
-      const rest = unquoted.replace(/^(postgres(?:ql)?):\/\//i, "");
-      if (!rest) {
-        failureReason = "EMPTY_AFTER_SCHEME";
-      } else if (!rest.includes("@")) {
-        failureReason = "NO_AT_SEPARATOR";
-      } else {
-        const lastAt = rest.lastIndexOf("@");
-        const target = rest.slice(lastAt + 1);
-        const pathOnly = target.split("?")[0]?.split("#")[0] ?? "";
-        if (/\/[^/]+\/$/.test(pathOnly)) {
-          failureReason = "TRAILING_SLASH_ON_DATABASE_PATH";
-        } else if (hasInnerWhitespaceOrNewline) {
-          failureReason = "CONTAINS_WHITESPACE_OR_NEWLINE";
-        } else if (unquoted.includes("#") && !rest.slice(0, lastAt).includes("#")) {
-          failureReason = "CONTAINS_HASH_FRAGMENT";
-        } else if (!target.includes("/")) {
-          failureReason = "MISSING_DATABASE_PATH";
-        } else {
-          failureReason = "INVALID_PORT_OR_AUTHORITY";
-        }
-      }
-    }
-  } else if (!sslModeValid) {
-    failureReason = "INSECURE_SSL_MODE";
+  const rest = unquoted.slice(schemeMatch[0].length);
+  const atIndex = rest.lastIndexOf("@");
+  if (atIndex === -1) {
+    return "missing @ authority separator";
   }
 
-  return {
-    exists: true,
-    length: rawValue.length,
-    hasSurroundingQuotes,
-    hasSurroundingWhitespace,
-    hasInnerWhitespaceOrNewline,
-    hasEnvAssignmentPrefix,
-    protocol,
-    postgresProtocolValid,
-    hostnameDetected,
-    databasePathDetected,
-    sslMode,
-    sslModeDetected,
-    sslModeValid,
-    accepted: Boolean(parsed) && sslModeValid,
-    failureReason,
-  };
-}
+  const target = rest.slice(atIndex + 1);
+  if (!target) {
+    return "invalid port, empty host/user, or malformed authority";
+  }
 
-export function diagnoseServerDatabaseEnv(): ServerDatabaseEnvDiagnostic {
-  const rawApp = process.env.DATABASE_URL_APP;
-  const rawOps = process.env.DATABASE_URL_OPS;
-  const parsedApp = rawApp ? parsePostgresConnectionUrl(rawApp) : null;
-  const parsedOps = rawOps ? parsePostgresConnectionUrl(rawOps) : null;
+  const slashIndex = target.indexOf("/");
+  if (slashIndex === -1) {
+    return "missing database path";
+  }
 
-  return {
-    runtime: {
-      nodeEnv: process.env.NODE_ENV ?? "unknown",
-      vercelEnv: process.env.VERCEL_ENV ?? "none",
-    },
-    DATABASE_URL_APP: diagnosePostgresConnectionUrl(rawApp),
-    DATABASE_URL_OPS: diagnosePostgresConnectionUrl(rawOps),
-    distinctUsernames:
-      parsedApp && parsedOps ? parsedApp.username !== parsedOps.username : null,
-  };
+  const hostPort = target.slice(0, slashIndex);
+  if (!hostPort) {
+    return "invalid port, empty host/user, or malformed authority";
+  }
+
+  const pathOnly = target.slice(slashIndex).split("?")[0]?.split("#")[0] ?? "";
+  if (/^\/+$/.test(pathOnly)) {
+    return "missing database path";
+  }
+  if (/\/{2,}|^\/[^/]+\//.test(pathOnly)) {
+    return "trailing or nested slash in database path";
+  }
+  if (target.includes("#")) {
+    return "unescaped # fragment in host or query";
+  }
+
+  return "invalid port, empty host/user, or malformed authority";
 }
 
 function validateDatabaseUrlSecurity(
@@ -471,7 +332,9 @@ function validateDatabaseUrlSecurity(
 
   const parsed = parsePostgresConnectionUrl(rawUrl);
   if (!parsed) {
-    errors.push(`${name} must be a valid PostgreSQL connection URL.`);
+    errors.push(
+      `${name} must be a valid PostgreSQL connection URL (${describeDatabaseUrlFailure(rawUrl)}).`,
+    );
     return null;
   }
 

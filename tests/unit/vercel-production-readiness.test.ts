@@ -229,13 +229,15 @@ describe("Vercel + Render production readiness", () => {
         "postgresql://atlas_app:ab/cd+e=1@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full",
         "postgresql://atlas_app:p#ss?w[r]d%xx@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=require",
         "postgresql://atlas_app:p@ss/123@dpg-123.oregon-postgres.render.com/atlas_prod?sslmode=verify-full&application_name=app@prod",
+        "postgresql://atlas_app:p#ss/123@dpg-123.oregon-postgres.render.com:/atlas_prod?sslmode=verify-full",
+        "postgresql://atlas_app:p#ss?w[r]d@dpg_123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full",
       ];
 
       for (const candidate of validUrls) {
         const parsed = parsePostgresConnectionUrl(candidate);
         expect(parsed).not.toBeNull();
         expect(parsed?.username).toBe("atlas_app");
-        expect(parsed?.hostname).toBe("dpg-123.oregon-postgres.render.com");
+        expect(parsed?.hostname).toMatch(/^dpg[-_]123\.oregon-postgres\.render\.com$/);
         expect(parsed?.database).toBe("atlas_prod");
 
         const normalized = normalizeDatabaseUrl(candidate);
@@ -249,31 +251,67 @@ describe("Vercel + Render production readiness", () => {
       }
     });
 
-    it("rejects missing, empty-quoted, wrong-protocol, and malformed PostgreSQL URLs", () => {
+    it("rejects missing, empty-quoted, wrong-protocol, invisible Unicode, and malformed PostgreSQL URLs with non-sensitive hints", () => {
       setValidVercelProductionEnv();
       process.env.DATABASE_URL_APP = '""';
       const emptyQuoted = validateServerEnv();
       expect(emptyQuoted.valid).toBe(false);
       expect(emptyQuoted.missing).toContain("DATABASE_URL_APP");
 
-      const malformedUrls = [
-        "not-a-url",
-        "https://atlas_app:pass@dpg-123.oregon-postgres.render.com/atlas_prod",
-        "mysql://atlas_app:pass@dpg-123.oregon-postgres.render.com:3306/atlas_prod",
-        "postgresql://",
-        "postgresql://atlas_app:pass@",
-        "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432/",
-        "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:99999/atlas_prod",
+      const malformedCases: Array<{ url: string; hint: string }> = [
+        { url: "not-a-url", hint: "missing postgres:// or postgresql:// scheme" },
+        {
+          url: "https://atlas_app:pass@dpg-123.oregon-postgres.render.com/atlas_prod",
+          hint: "unsupported URL protocol",
+        },
+        {
+          url: "mysql://atlas_app:pass@dpg-123.oregon-postgres.render.com:3306/atlas_prod",
+          hint: "unsupported URL protocol",
+        },
+        { url: "postgresql://", hint: "missing @ authority separator" },
+        {
+          url: "postgresql://atlas_app:pass@",
+          hint: "invalid port, empty host/user, or malformed authority",
+        },
+        {
+          url: "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432",
+          hint: "missing database path",
+        },
+        {
+          url: "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432/",
+          hint: "missing database path",
+        },
+        {
+          url: "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432//atlas_prod",
+          hint: "trailing or nested slash in database path",
+        },
+        {
+          url: "postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:99999/atlas_prod",
+          hint: "invalid port, empty host/user, or malformed authority",
+        },
+        {
+          url: "postgresql://atlas_app:secretZero\u200BWidth@dpg-123.oregon-postgres.render.com:5432/atlas_prod",
+          hint: "contains whitespace, newline, or invisible character",
+        },
+        {
+          url: "DATABASE_URL_APP=postgresql://atlas_app:pass@dpg-123.oregon-postgres.render.com:5432/atlas_prod",
+          hint: "prefixed with ENV_NAME=",
+        },
       ];
 
-      for (const badUrl of malformedUrls) {
+      for (const { url: badUrl, hint } of malformedCases) {
         expect(parsePostgresConnectionUrl(badUrl)).toBeNull();
 
         setValidVercelProductionEnv();
         process.env.DATABASE_URL_APP = badUrl;
         const res = validateServerEnv();
         expect(res.valid).toBe(false);
-        expect(res.errors).toContain("DATABASE_URL_APP must be a valid PostgreSQL connection URL.");
+        expect(res.errors).toEqual([
+          `DATABASE_URL_APP must be a valid PostgreSQL connection URL (${hint}).`,
+        ]);
+        expect(res.errors.join(" ")).not.toContain("secretZero");
+        expect(res.errors.join(" ")).not.toContain("dpg-123");
+        expect(res.errors.join(" ")).not.toContain("atlas_prod");
       }
     });
 
@@ -428,6 +466,55 @@ describe("Vercel + Render production readiness", () => {
       await expect(res.json()).resolves.toMatchObject({
         code: "ROLLUP_IN_PROGRESS",
       });
+    });
+  });
+
+  describe("LiveEventHub PgBouncer listener guard", () => {
+    it("skips Postgres LISTEN/NOTIFY when ?pgbouncer=true or port 6432 is set on DATABASE_URL_APP", async () => {
+      const poolCalls: unknown[] = [];
+      const clientCalls: unknown[] = [];
+
+      vi.resetModules();
+      vi.doMock("pg", () => ({
+        default: {
+          Pool: class MockPool {
+            constructor(opts: unknown) {
+              poolCalls.push(opts);
+            }
+          },
+          Client: class MockClient {
+            constructor(opts: unknown) {
+              clientCalls.push(opts);
+            }
+            async connect() {}
+            async query() {}
+            on() {}
+          },
+        },
+      }));
+
+      try {
+        vi.stubEnv("NODE_ENV", "production");
+        delete process.env.VERCEL;
+        delete process.env.ATLAS_DISABLE_PG_LISTEN;
+        delete process.env.DATABASE_URL_LIVE_EVENTS;
+
+        process.env.DATABASE_URL_APP =
+          "postgresql://atlas_app:p#ss@dpg-123.oregon-postgres.render.com:5432/atlas_prod?sslmode=verify-full&pgbouncer=true";
+        const { LiveEventHub } = await import("@/lib/analytics/event-hub");
+        new LiveEventHub();
+        expect(poolCalls.length).toBe(0);
+        expect(clientCalls.length).toBe(0);
+
+        process.env.DATABASE_URL_APP =
+          "postgresql://atlas_app:p#ss@dpg-123.oregon-postgres.render.com:6432/atlas_prod?sslmode=verify-full";
+        new LiveEventHub();
+        expect(poolCalls.length).toBe(0);
+        expect(clientCalls.length).toBe(0);
+      } finally {
+        vi.doUnmock("pg");
+        vi.resetModules();
+      }
     });
   });
 });

@@ -38,7 +38,7 @@ const funnelQuerySchema = z.object({
     .optional()
     .transform((val) => (val ? Number(val) : 7))
     .refine((val) => ALLOWED_WINDOWS.includes(val as (typeof ALLOWED_WINDOWS)[number]), {
-      message: "Conversion window must be 1, 7, 14, or 30 days.",
+      message: "Conversion window must be 1, 7, or 30 days.",
     }),
   projectId: z.string().max(100).default("All"),
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "startDate must use YYYY-MM-DD").optional(),
@@ -61,7 +61,7 @@ const postFunnelSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   conversionWindowDays: z.number().refine((val) => ALLOWED_WINDOWS.includes(val as (typeof ALLOWED_WINDOWS)[number]), {
-    message: "Conversion window must be 1, 7, 14, or 30 days",
+    message: "Conversion window must be 1, 7, or 30 days.",
   }).default(7),
 });
 

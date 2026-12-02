@@ -213,9 +213,43 @@ export const GET = auth(async function GET(request) {
             : {}),
         };
 
+        const sqlConditions = [
+          Prisma.sql`e."createdAt" >= ${parsedStartDate}`,
+          Prisma.sql`e."createdAt" < ${parsedEndDateExclusive}`,
+          Prisma.sql`p."organizationId" = ${membership.organizationId}`,
+        ];
+
+        if (projectId && projectId !== "All") {
+          sqlConditions.push(
+            Prisma.sql`e."projectId" = ${projectId}`,
+          );
+        }
+
+        if (eventName) {
+          sqlConditions.push(
+            Prisma.sql`LOWER(e."eventName") = LOWER(${eventName})`,
+          );
+        }
+
+        if (userId) {
+          sqlConditions.push(
+            Prisma.sql`e."userId" ILIKE ${`%${userId}%`}`,
+          );
+        }
+
+        if (search) {
+          sqlConditions.push(
+            Prisma.sql`(
+              e."eventName" ILIKE ${`%${search}%`} OR
+              e."userId" ILIKE ${`%${search}%`} OR
+              e."id"::text = ${search}
+            )`,
+          );
+        }
+
         const skip = (page - 1) * limit;
 
-        const [events, totalEvents, uniqueUsers, uniqueEventNames] =
+        const [events, totalEvents, distinctCounts, dailyEvents] =
           await Promise.all([
             tx.analyticsEvent.findMany({
               where,
@@ -243,92 +277,37 @@ export const GET = auth(async function GET(request) {
               where,
             }),
 
-            tx.analyticsEvent.findMany({
-              where: {
-                ...where,
-                AND: [
-                  ...(userId
-                    ? [
-                        {
-                          userId: {
-                            contains: userId,
-                            mode: "insensitive" as const,
-                          },
-                        },
-                      ]
-                    : []),
-                  {
-                    userId: {
-                      not: null,
-                    },
-                  },
-                ],
-              },
-              distinct: ["userId"],
-              select: {
-                userId: true,
-              },
-            }),
+            tx.$queryRaw<Array<{ activeUsers: bigint; uniqueEventNames: bigint }>>(
+              Prisma.sql`
+                SELECT
+                  COUNT(DISTINCT e."userId") FILTER (WHERE e."userId" IS NOT NULL)::bigint AS "activeUsers",
+                  COUNT(DISTINCT e."eventName")::bigint AS "uniqueEventNames"
+                FROM "AnalyticsEvent" e
+                INNER JOIN "Project" p
+                  ON p."id" = e."projectId"
+                WHERE ${Prisma.join(sqlConditions, " AND ")}
+              `,
+            ),
 
-            tx.analyticsEvent.findMany({
-              where,
-              distinct: ["eventName"],
-              select: {
-                eventName: true,
-              },
-            }),
+            tx.$queryRaw<
+              Array<{ date: string; count: bigint }>
+            >(
+              Prisma.sql`
+                SELECT
+                  TO_CHAR(DATE_TRUNC('day', e."createdAt"), 'YYYY-MM-DD') AS date,
+                  COUNT(*)::bigint AS count
+                FROM "AnalyticsEvent" e
+                INNER JOIN "Project" p
+                  ON p."id" = e."projectId"
+                WHERE ${Prisma.join(sqlConditions, " AND ")}
+                GROUP BY DATE_TRUNC('day', e."createdAt")
+                ORDER BY date ASC
+              `,
+            ),
           ]);
 
-        // Daily chart uses the same filters and organization scope.
-        const sqlConditions = [
-          Prisma.sql`e."createdAt" >= ${parsedStartDate}`,
-          Prisma.sql`e."createdAt" < ${parsedEndDateExclusive}`,
-          Prisma.sql`p."organizationId" = ${membership.organizationId}`,
-        ];
-
-        if (projectId && projectId !== "All") {
-          sqlConditions.push(
-            Prisma.sql`e."projectId" = ${projectId}`,
-          );
-        }
-
-        if (eventName) {
-          sqlConditions.push(
-            Prisma.sql`e."eventName" ILIKE ${eventName}`,
-          );
-        }
-
-        if (userId) {
-          sqlConditions.push(
-            Prisma.sql`e."userId" ILIKE ${`%${userId}%`}`,
-          );
-        }
-
-        if (search) {
-          sqlConditions.push(
-            Prisma.sql`(
-              e."eventName" ILIKE ${`%${search}%`} OR
-              e."userId" ILIKE ${`%${search}%`} OR
-              e."id"::text = ${search}
-            )`,
-          );
-        }
-
-        const dailyEvents = await tx.$queryRaw<
-          Array<{ date: string; count: bigint }>
-        >(
-          Prisma.sql`
-            SELECT
-              TO_CHAR(DATE_TRUNC('day', e."createdAt"), 'YYYY-MM-DD') AS date,
-              COUNT(*)::bigint AS count
-            FROM "AnalyticsEvent" e
-            INNER JOIN "Project" p
-              ON p."id" = e."projectId"
-            WHERE ${Prisma.join(sqlConditions, " AND ")}
-            GROUP BY DATE_TRUNC('day', e."createdAt")
-            ORDER BY date ASC
-          `,
-        );
+        const activeUsersCount = Number(distinctCounts[0]?.activeUsers ?? 0n);
+        const uniqueEventNamesCount = Number(distinctCounts[0]?.uniqueEventNames ?? 0n);
 
         return NextResponse.json({
           success: true,
@@ -338,8 +317,8 @@ export const GET = auth(async function GET(request) {
               createdAt: formatUtcNaiveTimestamp(event.createdAt),
             })),
             totalEvents,
-            activeUsers: uniqueUsers.length,
-            uniqueEventNames: uniqueEventNames.length,
+            activeUsers: activeUsersCount,
+            uniqueEventNames: uniqueEventNamesCount,
             dailyEvents: dailyEvents.map((item) => ({
               date: item.date,
               count: Number(item.count),

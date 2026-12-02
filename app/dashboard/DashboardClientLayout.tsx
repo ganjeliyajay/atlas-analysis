@@ -46,8 +46,20 @@ export default function DashboardClientLayout({
 
     const [projectsLoading, setProjectsLoading] = useState(true);
     const [organizationName, setOrganizationName] = useState('Loading workspace...');
+    const [orgRevision, setOrgRevision] = useState(0);
 
     const selectedProjectId = searchParams.get('projectId');
+
+    useEffect(() => {
+        const handleOrganizationChanged = () => {
+            setOrgRevision((prev) => prev + 1);
+        };
+
+        window.addEventListener('atlas:organization-changed', handleOrganizationChanged);
+        return () => {
+            window.removeEventListener('atlas:organization-changed', handleOrganizationChanged);
+        };
+    }, []);
 
     // Load current organization
     useEffect(() => {
@@ -83,7 +95,7 @@ export default function DashboardClientLayout({
         return () => {
             isMounted = false;
         };
-    }, []);
+    }, [orgRevision]);
 
     // Load real projects from API
     useEffect(() => {
@@ -112,18 +124,26 @@ export default function DashboardClientLayout({
                 const initialProject = projectFromUrl ?? fetchedProjects[0] ?? null;
                 setSelectedProject(initialProject);
 
-                // Keep project selection in the URL
-                if (initialProject && initialProject.id !== selectedProjectId
-                ) {
+                // Keep project selection in sync with active workspace URL
+                if (initialProject && initialProject.id !== selectedProjectId) {
                     const params = new URLSearchParams(
                         searchParams.toString(),
                     );
-
-                    
                     params.set('projectId', initialProject.id);
 
                     router.replace(
                         `${pathname}?${params.toString()}`,
+                        { scroll: false },
+                    );
+                } else if (!initialProject && selectedProjectId) {
+                    const params = new URLSearchParams(
+                        searchParams.toString(),
+                    );
+                    params.delete('projectId');
+                    const query = params.toString();
+
+                    router.replace(
+                        query ? `${pathname}?${query}` : pathname,
                         { scroll: false },
                     );
                 }
@@ -146,7 +166,7 @@ export default function DashboardClientLayout({
         return () => {
             isMounted = false;
         };
-    }, [selectedProjectId, pathname, router, searchParams]);
+    }, [selectedProjectId, pathname, router, searchParams, orgRevision]);
 
     // Handle project dropdown change
     function handleProjectChange(project: Project) {

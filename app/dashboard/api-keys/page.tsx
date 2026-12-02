@@ -92,6 +92,15 @@ export default function ApiKeysPage() {
       await Promise.all([fetchKeys(), fetchProjects()]);
     }
     void init();
+
+    const handleOrgChanged = () => {
+      void init();
+    };
+
+    window.addEventListener('atlas:organization-changed', handleOrgChanged);
+    return () => {
+      window.removeEventListener('atlas:organization-changed', handleOrgChanged);
+    };
   }, []);
 
   const handleCopy = (id: string, text: string) => {

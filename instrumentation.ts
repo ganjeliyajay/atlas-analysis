@@ -1,8 +1,4 @@
-import {
-  diagnoseServerDatabaseEnv,
-  isEmailConfigured,
-  validateServerEnv,
-} from "@/lib/env";
+import { isEmailConfigured, validateServerEnv } from "@/lib/env";
 
 export async function register() {
   if (
@@ -22,10 +18,6 @@ export async function register() {
     ].join(" | ");
 
     if (process.env.NODE_ENV === "production" && process.env.CI !== "true") {
-      console.error(
-        "[ATLAS ENV URL DIAGNOSTIC]",
-        JSON.stringify(diagnoseServerDatabaseEnv()),
-      );
       throw new Error(`[ATLAS ENV VALIDATION FAILED] ${details}`);
     }
 

@@ -21,6 +21,7 @@ type OrganizationData = {
   id: string;
   name: string;
   slug: string;
+  timezone?: string;
   role: string;
   eventQuota: number;
 };
@@ -55,9 +56,12 @@ export default function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [workspaceName, setWorkspaceName] = useState('');
-  const [timezone, setTimezone] = useState('UTC (Coordinated Universal Time)');
+  const [timezone, setTimezone] = useState('UTC');
   const [copiedWsId, setCopiedWsId] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [isSavingGeneral, setIsSavingGeneral] = useState(false);
+  const [generalError, setGeneralError] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
 
   // Invite modal state
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -68,6 +72,13 @@ export default function SettingsPage() {
   // Notifications state
   const [digestWeekly, setDigestWeekly] = useState(true);
   const [usageAlert80, setUsageAlert80] = useState(true);
+
+  const isOwner = organization?.role === 'owner';
+  const canManageTeam =
+    organization?.role === 'owner' || organization?.role === 'admin';
+  const pendingInvitations = invitations.filter(
+    (inv) => inv.status === 'pending'
+  );
 
   const refreshOrgData = async () => {
     try {
@@ -80,6 +91,7 @@ export default function SettingsPage() {
       const orgData = await orgRes.json();
       setOrganization(orgData.organization || null);
       setWorkspaceName(orgData.organization?.name || '');
+      setTimezone(orgData.organization?.timezone || 'UTC');
       setMembers(orgData.organization?.members || []);
 
       if (invRes.ok) {
@@ -105,6 +117,7 @@ export default function SettingsPage() {
         if (!ignore) {
           setOrganization(orgData.organization || null);
           setWorkspaceName(orgData.organization?.name || '');
+          setTimezone(orgData.organization?.timezone || 'UTC');
           setMembers(orgData.organization?.members || []);
 
           if (invRes.ok) {
@@ -122,8 +135,18 @@ export default function SettingsPage() {
     }
 
     init();
+
+    const handleOrgChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'switch') {
+        void refreshOrgData();
+      }
+    };
+
+    window.addEventListener('atlas:organization-changed', handleOrgChanged);
     return () => {
       ignore = true;
+      window.removeEventListener('atlas:organization-changed', handleOrgChanged);
     };
   }, []);
 
@@ -134,10 +157,52 @@ export default function SettingsPage() {
     setTimeout(() => setCopiedWsId(false), 2000);
   };
 
-  const handleSaveGeneral = (e: React.FormEvent) => {
+  const handleSaveGeneral = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSavedBanner(true);
-    setTimeout(() => setSavedBanner(false), 3000);
+    if (!isOwner) return;
+
+    setGeneralError(null);
+    setSavedBanner(false);
+    setIsSavingGeneral(true);
+
+    try {
+      const res = await fetch('/api/organization/current', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: workspaceName.trim(),
+          timezone,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Failed to save organization settings');
+      }
+
+      if (data?.organization) {
+        setOrganization((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...data.organization,
+              }
+            : data.organization
+        );
+        setWorkspaceName(data.organization.name || workspaceName.trim());
+        setTimezone(data.organization.timezone || timezone);
+      }
+
+      setSavedBanner(true);
+      window.dispatchEvent(new CustomEvent('atlas:organization-changed'));
+      setTimeout(() => setSavedBanner(false), 3000);
+    } catch (err: unknown) {
+      setGeneralError(
+        err instanceof Error ? err.message : 'Failed to save organization settings'
+      );
+    } finally {
+      setIsSavingGeneral(false);
+    }
   };
 
   const handleInviteMember = async (e: React.FormEvent) => {
@@ -145,6 +210,7 @@ export default function SettingsPage() {
     if (!inviteEmail.trim()) return;
 
     setIsSubmittingInvite(true);
+    setInviteNotice(null);
     try {
       const res = await fetch('/api/organization/invitations', {
         method: 'POST',
@@ -155,13 +221,21 @@ export default function SettingsPage() {
         }),
       });
 
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        const data = await res.json().catch(() => null);
         throw new Error(data?.message || data?.error || 'Failed to send invitation');
       }
 
       setInviteModalOpen(false);
       setInviteEmail('');
+      if (data?.emailSent === false) {
+        setInviteNotice(
+          data?.message ||
+            'Invitation created, but email delivery is not configured.'
+        );
+      } else {
+        setInviteNotice(data?.message || 'Invitation sent successfully.');
+      }
       await refreshOrgData();
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Invitation failed');
@@ -255,7 +329,7 @@ export default function SettingsPage() {
         >
           <Users className="h-3.5 w-3.5" />
           <span>Team & Invitations</span>
-          <Badge variant="neutral">{members.length + invitations.length}</Badge>
+          <Badge variant="neutral">{members.length + pendingInvitations.length}</Badge>
         </button>
 
         <button
@@ -290,7 +364,11 @@ export default function SettingsPage() {
                   type="text"
                   value={workspaceName}
                   onChange={(e) => setWorkspaceName(e.target.value)}
-                  className="w-full h-8 px-3 rounded bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-indigo-500"
+                  disabled={!isOwner || isSavingGeneral}
+                  required
+                  minLength={2}
+                  maxLength={80}
+                  className="w-full h-8 px-3 rounded bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-indigo-500 disabled:opacity-60"
                 />
               </div>
 
@@ -320,25 +398,45 @@ export default function SettingsPage() {
                 <select
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full h-8 px-2.5 rounded bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-indigo-500"
+                  disabled={!isOwner || isSavingGeneral}
+                  className="w-full h-8 px-2.5 rounded bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-60"
                 >
-                  <option value="UTC (Coordinated Universal Time)">UTC (Coordinated Universal Time)</option>
-                  <option value="IST (India Standard Time)">IST (India Standard Time - UTC+5:30)</option>
-                  <option value="EST (Eastern Standard Time)">EST (Eastern Standard Time - UTC-5)</option>
+                  <option value="UTC">UTC (Coordinated Universal Time)</option>
+                  <option value="Asia/Kolkata">IST (India Standard Time - UTC+5:30)</option>
+                  <option value="America/New_York">EST (Eastern Standard Time - UTC-5)</option>
+                  <option value="America/Los_Angeles">PST (Pacific Standard Time - UTC-8)</option>
+                  <option value="Europe/London">GMT/BST (London)</option>
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
                   Raw events are stored in UTC; reporting boundaries align with this selected timezone.
                 </p>
               </div>
 
+              {generalError && (
+                <div className="rounded border border-red-500/30 bg-red-950/30 px-3 py-2 text-red-300">
+                  {generalError}
+                </div>
+              )}
+
+              {!isOwner && organization && (
+                <p className="text-[11px] text-amber-400/90">
+                  Only the organization owner can modify organization settings.
+                </p>
+              )}
+
               <div className="pt-2 flex items-center gap-3">
-                <Button type="submit" size="sm" className="bg-indigo-600 hover:bg-indigo-500 text-xs">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={!isOwner || isSavingGeneral}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-xs disabled:opacity-50"
+                >
                   <Save className="h-3.5 w-3.5 mr-1.5" />
-                  Save Changes
+                  {isSavingGeneral ? 'Saving...' : 'Save Changes'}
                 </Button>
                 {savedBanner && (
                   <span className="text-emerald-400 text-xs flex items-center gap-1">
-                    <Check className="h-3.5 w-3.5" /> Preferences saved
+                    <Check className="h-3.5 w-3.5" /> Settings saved
                   </span>
                 )}
               </div>
@@ -361,15 +459,23 @@ export default function SettingsPage() {
                 </CardDescription>
               </div>
 
-              <Button
-                size="sm"
-                onClick={() => setInviteModalOpen(true)}
-                className="bg-indigo-600 hover:bg-indigo-500 text-xs flex items-center gap-1.5"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Invite Teammate</span>
-              </Button>
+              {canManageTeam && (
+                <Button
+                  size="sm"
+                  onClick={() => setInviteModalOpen(true)}
+                  className="bg-indigo-600 hover:bg-indigo-500 text-xs flex items-center gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Invite Teammate</span>
+                </Button>
+              )}
             </div>
+
+            {inviteNotice && (
+              <div className="mt-4 rounded border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
+                {inviteNotice}
+              </div>
+            )}
 
             {/* Active Members Table */}
             <div className="mt-4 overflow-x-auto">
@@ -402,7 +508,7 @@ export default function SettingsPage() {
                         {new Date(m.createdAt).toLocaleDateString()}
                       </td>
                       <td className="py-2.5 px-3 text-right">
-                        {m.role !== 'owner' && (
+                        {canManageTeam && m.role !== 'owner' && (
                           <select
                             value={m.role}
                             onChange={(e) => handleUpdateRole(m.id, e.target.value)}
@@ -421,13 +527,14 @@ export default function SettingsPage() {
 
             {invitations.length > 0 && (
               <div className="mt-8 pt-4 border-t border-slate-800">
-                <h3 className="text-xs font-semibold text-slate-300 mb-2">Pending Invitations</h3>
+                <h3 className="text-xs font-semibold text-slate-300 mb-2">Invitations</h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400 font-medium">
                       <tr>
                         <th className="py-2.5 px-3">Invitee Email</th>
                         <th className="py-2.5 px-3">Role</th>
+                        <th className="py-2.5 px-3">Status</th>
                         <th className="py-2.5 px-3">Expires At</th>
                         <th className="py-2.5 px-3 text-right">Actions</th>
                       </tr>
@@ -439,18 +546,33 @@ export default function SettingsPage() {
                           <td className="py-2.5 px-3">
                             <Badge variant="neutral">{inv.role}</Badge>
                           </td>
+                          <td className="py-2.5 px-3">
+                            <Badge
+                              variant={
+                                inv.status === 'pending'
+                                  ? 'warning'
+                                  : inv.status === 'accepted'
+                                    ? 'success'
+                                    : 'neutral'
+                              }
+                            >
+                              {inv.status}
+                            </Badge>
+                          </td>
                           <td className="py-2.5 px-3 text-slate-400">
                             {new Date(inv.expiresAt).toLocaleDateString()}
                           </td>
                           <td className="py-2.5 px-3 text-right">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleRevokeInvitation(inv.id)}
-                              className="text-red-400 hover:text-red-300 h-6 px-2 text-[11px]"
-                            >
-                              Revoke
-                            </Button> 
+                            {inv.status === 'pending' && canManageTeam && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleRevokeInvitation(inv.id)}
+                                className="text-red-400 hover:text-red-300 h-6 px-2 text-[11px]"
+                              >
+                                Revoke
+                              </Button>
+                            )}
                           </td>
                         </tr>
                       ))}

@@ -50,6 +50,7 @@ export function DashboardHeader({
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileName, setProfileName] = useState('Loading...');
   const [profileEmail, setProfileEmail] = useState('');
+  const [userRole, setUserRole] = useState<string | null>(null);
 
   // Load logged-in user details*
   useEffect(() => {
@@ -65,12 +66,14 @@ export function DashboardHeader({
         if (isMounted) {
           setProfileName(data.user?.name ?? 'User');
           setProfileEmail(data.user?.email ?? '');
+          setUserRole(data.user?.role ?? null);
         }
       } catch (error) {
         console.error('User fetch error:', error);
         if (isMounted) {
           setProfileName('User');
           setProfileEmail('');
+          setUserRole(null);
         }
       }
     }
@@ -78,6 +81,18 @@ export function DashboardHeader({
     return () => {
       isMounted = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
   // Derive title from pathname*
@@ -376,10 +391,6 @@ export function DashboardHeader({
               title="Notifications"
             >
               <Bell className="h-4 w-4" />
-
-              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-indigo-500 animate-ping" />
-              <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-indigo-500" />
-
             </button>
             <NotificationsPopover
               isOpen={notificationsOpen}
@@ -424,14 +435,16 @@ export function DashboardHeader({
                     <span>Workspace Settings</span>
                   </Link>
 
-                  <Link
-                    href="/ops"
-                    onClick={() => setProfileMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-amber-300 hover:bg-slate-800 hover:text-amber-200 transition-colors"
-                  >
-                    <Shield className="h-3.5 w-3.5 text-amber-400" />
-                    <span>Platform Admin Console</span>
-                  </Link>
+                  {userRole === 'superadmin' && (
+                    <Link
+                      href="/ops"
+                      onClick={() => setProfileMenuOpen(false)}
+                      className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-amber-300 hover:bg-slate-800 hover:text-amber-200 transition-colors"
+                    >
+                      <Shield className="h-3.5 w-3.5 text-amber-400" />
+                      <span>Platform Admin Console</span>
+                    </Link>
+                  )}
                 </div>
 
                 <div className="pt-1 border-t border-slate-800">
@@ -458,6 +471,7 @@ export function DashboardHeader({
       <SearchModal
         isOpen={searchOpen}
         onClose={() => setSearchOpen(false)}
+        userRole={userRole}
       />
     </>
   );

@@ -255,6 +255,19 @@ test.describe.serial("ATLAS Analytics - Complete User Journeys (A through F)", (
     await loginWithCredentials(page, colleagueUser.email, colleagueUser.password, /\/invitations\/accept/);
     await page.getByRole("button", { name: /Accept Invitation/i }).click();
     await expect(page.locator("body")).toContainText(/Invitation Accepted/i, { timeout: 15_000 });
+
+    // 6. Accepting an invitation activates the invited workspace; switch back to colleague's default workspace
+    await page.goto("/dashboard/projects");
+    await expect(page.locator("body")).toContainText(`${ownerUser.name}'s Workspace`, { timeout: 10_000 });
+    await expect(page.locator("body")).toContainText(ownerUser.projectName, { timeout: 10_000 });
+
+    const desktopSidebar = page.locator("aside:visible").first();
+    await desktopSidebar.locator("button", { hasText: `${ownerUser.name}'s Workspace` }).click();
+    await expect(desktopSidebar).toContainText(/Your Organizations/i);
+    await desktopSidebar.locator("button", { hasText: `${colleagueUser.name}'s Workspace` }).click();
+
+    await expect(page.locator("body")).toContainText(`${colleagueUser.name}'s Workspace`, { timeout: 15_000 });
+    await expect(page.locator("body")).not.toContainText(ownerUser.projectName, { timeout: 15_000 });
   });
 
   // -------------------------------------------------------------

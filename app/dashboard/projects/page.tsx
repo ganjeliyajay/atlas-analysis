@@ -14,6 +14,22 @@ import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { Project } from '@/types/analytics';
 
+function getSafeWebsiteHref(url?: string | null): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ProjectsPage() {
   const [projectsList, setProjectsList] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
@@ -32,6 +48,17 @@ export default function ProjectsPage() {
   const [description, setDescription] = useState('');
 
   const [reloadTrigger, setReloadTrigger] = useState(0);
+
+  useEffect(() => {
+    const handleOrgChanged = () => {
+      setReloadTrigger((prev) => prev + 1);
+    };
+
+    window.addEventListener('atlas:organization-changed', handleOrgChanged);
+    return () => {
+      window.removeEventListener('atlas:organization-changed', handleOrgChanged);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -146,9 +173,9 @@ export default function ProjectsPage() {
   const openEditModal = (p: Project) => {
     setActiveProject(p);
     setProjectName(p.name);
-    setWebsiteUrl(p.websiteUrl);
-    setPlatform(p.platform);
-    setDescription(p.description);
+    setWebsiteUrl(p.websiteUrl ?? '');
+    setPlatform(p.platform ?? 'Next.js');
+    setDescription(p.description ?? '');
     setEditModalOpen(true);
   };
 
@@ -292,21 +319,33 @@ export default function ProjectsPage() {
                 {/* Body */}
                 <div className="py-4 space-y-3">
                   <p className="text-xs text-slate-400 leading-relaxed min-h-[36px]">
-                    {project.description}
+                    {project.description || 'No description provided.'}
                   </p>
 
                   <div className="rounded-lg bg-slate-900/60 p-2.5 border border-slate-800 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between text-slate-400">
                       <span>Target URL:</span>
-                      <a
-                        href={project.websiteUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-mono text-indigo-400 hover:text-indigo-300 truncate max-w-[160px] flex items-center gap-1"
-                      >
-                        <span className="truncate">{project.websiteUrl}</span>
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                      </a>
+                      {(() => {
+                        const safeHref = getSafeWebsiteHref(project.websiteUrl);
+                        if (!safeHref) {
+                          return (
+                            <span className="font-mono text-slate-500 truncate max-w-[160px]">
+                              {project.websiteUrl ? 'Invalid URL' : 'Not configured'}
+                            </span>
+                          );
+                        }
+                        return (
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-indigo-400 hover:text-indigo-300 truncate max-w-[160px] flex items-center gap-1"
+                          >
+                            <span className="truncate">{project.websiteUrl}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-center justify-between text-slate-400">
                       <span>Total Events:</span>

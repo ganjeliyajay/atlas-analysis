@@ -1,27 +1,42 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Search, Hash, Users, Layers, ExternalLink, X } from 'lucide-react';
+import {
+  Search,
+  Hash,
+  Users,
+  Layers,
+  X,
+  BarChart3,
+  Key,
+  Settings,
+  Terminal,
+  FolderKanban,
+  Shield,
+  CalendarClock,
+  FileText,
+} from 'lucide-react';
 import Link from 'next/link';
 
 interface SearchModalProps {
   isOpen: boolean;
   onClose: () => void;
+  userRole?: string | null;
 }
 
-export function SearchModal({ isOpen, onClose }: SearchModalProps) {
+export function SearchModal({ isOpen, onClose, userRole }: SearchModalProps) {
   const [query, setQuery] = useState('');
 
   useEffect(() => {
+    if (!isOpen) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if (e.key === 'Escape') {
         e.preventDefault();
-        if (isOpen) onClose();
-        else {
-          // Open search modal
-        }
+        onClose();
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
@@ -29,12 +44,27 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
   if (!isOpen) return null;
 
   const quickLinks = [
-    { name: 'Live Event Stream', path: '/dashboard/live', icon: Hash, desc: 'Real-time telemetry feed' },
-    { name: 'User: Sarah Patel', path: '/dashboard/users', icon: Users, desc: 'Active engineer in HRMS' },
-    { name: 'Event: salary_slip_downloaded', path: '/dashboard/events', icon: Hash, desc: 'Payroll category' },
-    { name: 'Funnel: HRMS Onboarding', path: '/dashboard/funnels', icon: Layers, desc: '5-step conversion' },
-    { name: 'API Keys Management', path: '/dashboard/api-keys', icon: ExternalLink, desc: '3 active keys' },
-    { name: 'Internal Ops Console', path: '/ops', icon: ExternalLink, desc: 'Superadmin tenant manager' },
+    { name: 'Overview', path: '/dashboard', icon: BarChart3, desc: 'Workspace KPI summary & traffic trends' },
+    { name: 'Live Event Stream', path: '/dashboard/live', icon: Hash, desc: 'Real-time ingested telemetry feed' },
+    { name: 'Events Explorer', path: '/dashboard/events', icon: Hash, desc: 'Search and filter raw events' },
+    { name: 'Conversion Funnels', path: '/dashboard/funnels', icon: Layers, desc: 'Multi-step conversion analysis' },
+    { name: 'Retention Cohorts', path: '/dashboard/retention', icon: CalendarClock, desc: 'Cohort retention matrix' },
+    { name: 'Page Analytics', path: '/dashboard/pages', icon: FileText, desc: 'Top pages and views breakdown' },
+    { name: 'Users & Identities', path: '/dashboard/users', icon: Users, desc: 'Distinct users and activity timelines' },
+    { name: 'Projects', path: '/dashboard/projects', icon: FolderKanban, desc: 'Manage tracked applications' },
+    { name: 'API Keys Management', path: '/dashboard/api-keys', icon: Key, desc: 'Create and revoke ingestion keys' },
+    { name: 'SDK Installation', path: '/dashboard/installation', icon: Terminal, desc: 'Track setup & test event simulator' },
+    { name: 'Workspace Settings', path: '/dashboard/settings', icon: Settings, desc: 'Team members, invitations & timezone' },
+    ...(userRole === 'superadmin'
+      ? [
+          {
+            name: 'Platform Admin Console',
+            path: '/ops',
+            icon: Shield,
+            desc: 'Superadmin tenant & ingestion monitor',
+          },
+        ]
+      : []),
   ];
 
   const filtered = query.trim()
@@ -106,7 +136,7 @@ export function SearchModal({ isOpen, onClose }: SearchModalProps) {
         </div>
 
         <div className="bg-[#090D16] px-4 py-2 text-xs text-slate-400 flex items-center justify-between border-t border-slate-800">
-          <span>Navigate with arrows, Enter to select</span>
+          <span>Select a destination to navigate</span>
           <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono">ESC</span>
         </div>
       </div>

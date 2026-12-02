@@ -17,9 +17,26 @@ function createSlug(name: string) {
     .replace(/^-|-$/g, "");
 }
 
+function isHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const httpWebsiteUrlSchema = z
+  .string()
+  .trim()
+  .refine(
+    (val) => val === "" || isHttpUrl(val),
+    "Website URL must use http:// or https://",
+  );
+
 const createProjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
-  websiteUrl: z.union([z.string().trim().url(), z.literal("")]).optional(),
+  websiteUrl: httpWebsiteUrlSchema.optional(),
   platform: z.string().trim().min(1).max(50).default("Next.js"),
   description: z.string().trim().max(1000).nullable().optional(),
   environment: z.enum(["development", "staging", "production"]).default("production"),
@@ -28,7 +45,7 @@ const createProjectSchema = z.object({
 const updateProjectSchema = z.object({
   projectId: z.string().trim().min(1),
   name: z.string().trim().min(1).max(100).optional(),
-  websiteUrl: z.union([z.string().trim().url(), z.literal("")]).nullable().optional(),
+  websiteUrl: httpWebsiteUrlSchema.nullable().optional(),
   platform: z.string().trim().min(1).max(50).optional(),
   description: z.string().trim().max(1000).nullable().optional(),
   regenerateApiKey: z.boolean().optional(),

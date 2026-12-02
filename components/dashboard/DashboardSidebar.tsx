@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
@@ -59,6 +59,7 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
 
   const [profileName, setProfileName] = useState('User');
   const [profileEmail, setProfileEmail] = useState('');
+  const [userRole, setUserRole] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -74,6 +75,7 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
           if (isMounted && data.user) {
             setProfileName(data.user.name || 'User');
             setProfileEmail(data.user.email || '');
+            setUserRole(data.user.role || null);
           }
         }
 
@@ -92,8 +94,13 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
       }
     }
     loadData();
+    const handleOrgChanged = () => {
+      void loadData();
+    };
+    window.addEventListener('atlas:organization-changed', handleOrgChanged);
     return () => {
       isMounted = false;
+      window.removeEventListener('atlas:organization-changed', handleOrgChanged);
     };
   }, []);
 
@@ -121,6 +128,15 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
         return;
       }
 
+      setOrganizations((prev) =>
+        prev.map((item) => ({
+          ...item,
+          isCurrent: item.id === org.id,
+        }))
+      );
+      window.dispatchEvent(
+        new CustomEvent('atlas:organization-changed', { detail: { source: 'switch' } })
+      );
       router.refresh();
     } catch (err) {
       setActiveOrgId(previousOrgId);
@@ -321,18 +337,20 @@ export function DashboardSidebar({ mobileOpen, onMobileClose }: DashboardSidebar
           </nav>
         </div>
 
-        {/* Ops Console Link */}
-        <div className="px-3 py-2 border-t border-slate-800/50">
-          <Link
-            href="/ops"
-            onClick={onMobileClose}
-            className="group flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-wider text-amber-400 hover:bg-amber-500/10 transition-colors border border-amber-500/20"
-            title="Internal Ops Console"
-          >
-            <ShieldCheck className="h-4 w-4 shrink-0 text-amber-400" />
-            {!collapsed && <span>Ops Console</span>}
-          </Link>
-        </div>
+        {/* Ops Console Link (superadmin only) */}
+        {userRole === 'superadmin' && (
+          <div className="px-3 py-2 border-t border-slate-800/50">
+            <Link
+              href="/ops"
+              onClick={onMobileClose}
+              className="group flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-wider text-amber-400 hover:bg-amber-500/10 transition-colors border border-amber-500/20"
+              title="Internal Ops Console"
+            >
+              <ShieldCheck className="h-4 w-4 shrink-0 text-amber-400" />
+              {!collapsed && <span>Ops Console</span>}
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* Bottom Section */}
